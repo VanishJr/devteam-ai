@@ -133,47 +133,27 @@ A digest of the course requirements for our topic, **DevTeam AI: Planner, Coder 
 - [ ] R9
 - [ ] R10
 
-## Our interpretations
+## Our decisions on open points
 
-The source leaves several points open. This table records how we read them. "Team" means the
-choice is ours to make; "Confirm" means we follow this reading until the instructor says
-otherwise, and a question below covers it.
+The source leaves several points open. We read that as room for the team to decide. This table
+records each decision; the reasons for the main ones are in the proposal, section 16.
 
-| # | Open point | Our reading | Status |
-|---|---|---|---|
-| 1 | "100 held-out tasks" in one place, "at least 75" in another | We hold out and evaluate 100 tasks | Team |
-| 2 | Meaning of "matched budget" | The same cap on total tokens per run (input plus output, thinking included) for every variant. The iteration limit is a safety stop, set high enough that the token cap ends a run that keeps failing. A cap is not a spend, so we also compare pass rates at equal tokens actually spent | Confirm |
-| 3 | MBPP task texts often do not name the function that the hidden tests call | Agents receive the function name and parameter names, copied from the `def` line of the reference solution, and nothing else from the hidden side. Fallback if refused: agents get the task text only and the scorer binds the candidate's single top-level function to the expected name | Confirm |
-| 4 | "Independent checks" for a user's own task, where no hidden tests exist | Tester-written tests are agent-generated and do not count as independent on their own. The user may supply acceptance checks that are held back from all agents and run only at the acceptance step. Without them, the review page and the export report say "passed agent tests only, not independently verified". Hidden tests exist only for benchmark tasks | Confirm |
-| 5 | "Tests independent of the code-generation prompt" | The tester sees the task, the signature and the plan's acceptance criteria, not its implementation steps, and never the implementation or the coder's prompt | Team |
-| 6 | "Regression rate", "execution cost", "collaborative overhead" and "valid code" are not defined | We define them in the protocol, section 8 | Confirm |
-| 7 | Ablate "planner or tester" | We run both ablations | Team |
-| 8 | Kind of sandbox | Docker container per execution | Team |
-| 9 | "Saved projects": single user or accounts | One local user, no login | Team |
-| 10 | Usability review "where practical" | We treat it as mandatory | Team |
-| 11 | Reproducibility with a non-deterministic LLM | Re-running saved code and tests in the sandbox reproduces the result; every LLM call is logged; sweeps are repeated to measure variance | Confirm |
-| 12 | AI coding assistants | Allowed | Team |
-| 13 | LLM provider | Claude for official runs, Gemini as a second adapter. The requirements name no provider | Confirm |
-| 14 | "Additional generated or fault-oriented tests" | The tester's own normal and adversarial tests, plus the published MBPP+ tests as extra hidden tests. Results on the original MBPP tests are also reported separately | Confirm |
-| 15 | "Held-out" | Held out from our own prompt development: 100 task IDs sampled with a fixed seed from MBPP's official test range, frozen before any prompt exists | Team |
-| 16 | "Issue/attempt tracking" | An issue is one open problem on a task (a change request or a failed run) with a status; attempts are the runs that try to resolve it | Team |
-
-## Questions for the instructor
-
-1. What are the exact presentation dates, and do the proposal or the releases have their own
-   deadlines?
-2. Is an equal cap on total tokens per run, together with a comparison at equal actual spend, an
-   acceptable reading of "matched budget" (point 2)?
-3. MBPP task texts often do not name the function the hidden tests call. We plan to copy only the
-   function name and parameter names from the reference solution's `def` line and show that to
-   the agents. Is that acceptable, or must agents get the task text alone (point 3)?
-4. Are our metric definitions acceptable (point 6)?
-5. Does the live demonstration run on our own laptop, with Docker and internet access?
-6. Is a paid Claude API key acceptable for the official runs, given that a free Gemini key also
-   works with the application (point 13)?
-7. For a task typed in by a user, with no MBPP hidden tests, what counts as the independent checks
-   the result must pass: checks the user supplies and no agent sees, as we plan, or is the tester
-   agent's blind test suite plus human approval enough (point 4)?
-8. Do the published MBPP+ tests satisfy "additional generated or fault-oriented tests" (point 14)?
-9. Is replaying recorded model sessions an acceptable way to give the journey tests "reproducible
-   inputs and expected outcomes" (point 11)?
+| # | Open point | Our decision |
+|---|---|---|
+| 1 | "100 held-out tasks" in one place, "at least 75" in another | We hold out and evaluate 100 tasks |
+| 2 | Meaning of "matched budget" | The same cap on total tokens per run (input plus output, thinking included) for every variant. The iteration limit is a safety stop, set high enough that the token cap ends a run that keeps failing. A cap is not a spend, so we also compare pass rates at equal tokens actually spent |
+| 3 | MBPP task texts often do not name the function that the hidden tests call | Agents receive the function name and parameter names, copied from the `def` line of the reference solution, and nothing else from the hidden side. As a fallback, the split can also produce task records without signatures; the scorer would then bind the candidate's single top-level function to the expected name |
+| 4 | "Independent checks" for a user's own task, where no hidden tests exist | Tester-written tests are agent-generated and do not count as independent on their own. The user may supply acceptance checks that are held back from all agents and run only at the acceptance step. Without them, the review page and the export report say "passed agent tests only, not independently verified". Hidden tests exist only for benchmark tasks |
+| 5 | "Tests independent of the code-generation prompt" | The tester sees the task, the signature and the plan's acceptance criteria, not its implementation steps, and never the implementation or the coder's prompt |
+| 6 | "Regression rate", "execution cost", "collaborative overhead" and "valid code" are not defined | We define them in the protocol, section 8 |
+| 7 | Ablate "planner or tester" | We run both ablations |
+| 8 | Kind of sandbox | Docker container per execution |
+| 9 | "Saved projects": single user or accounts | One local user, no login |
+| 10 | Usability review "where practical" | We treat it as mandatory |
+| 11 | Reproducibility with a non-deterministic LLM | Re-running saved code and tests in the sandbox reproduces the result; every LLM call is logged; sweeps are repeated to measure variance; journey tests replay recorded model sessions |
+| 12 | AI coding assistants | Allowed |
+| 13 | LLM provider | Claude for official runs, Gemini as a second adapter. The requirements name no provider |
+| 14 | "Additional generated or fault-oriented tests" | The tester's own normal and adversarial tests, plus the published MBPP+ tests as extra hidden tests. Results on the original MBPP tests are also reported separately |
+| 15 | "Held-out" | Held out from our own prompt development: 100 task IDs sampled with a fixed seed from MBPP's official test range, frozen before any prompt exists |
+| 16 | "Issue/attempt tracking" | An issue is one open problem on a task (a change request or a failed run) with a status; attempts are the runs that try to resolve it |
+| 17 | Presentation dates | Expected in early January 2027; the exact dates are not announced. Everything a presentation needs is planned to be ready by 2027-01-03 |

@@ -121,9 +121,11 @@ All of this happens before the tag, and only on dev tasks.
    budget. The pilot does not choose the model; it measures how much room for improvement is left.
    - If one-shot solves more than 90% of the dev tasks, we run the study anyway, report the
      ceiling as a limitation, and leave the primary analysis unchanged.
-   - Every one-shot failure is labelled "format not fixed by the task text" or "logic". If the
-     first kind exceeds 10% of the dev tasks, we ask the instructor whether every variant may see
-     the first original assert as a public example. That assert would then leave the hidden set.
+   - Every one-shot failure is labelled "format not fixed by the task text" or "logic", and the
+     share of each is reported. If the first kind exceeds 10% of the dev tasks, the team decides
+     before the tag whether every variant gets the first original assert of each task as a public
+     example. That assert would then leave the hidden set. The decision and its reason are
+     recorded in `PROGRESS.md`.
 2. **Dress rehearsal (v0.2).** All five variants on the dev set, three repetitions, through the
    whole pipeline: generation, scoring, leak audit and the analysis script.
    - **Token cap:** the 90th percentile of total tokens used by `team` runs that ended with all
@@ -247,8 +249,9 @@ All of these except cost and stop reasons are computed on the scoring side.
 ## 11. Extension set
 
 After the official sweep, the same frozen protocol is run on the extension set if at least USD 60
-of the budget is left, whatever the primary result was. It is reported as a secondary analysis,
-separately and pooled with the held-out set. The 100 held-out tasks remain the primary result.
+of the budget is left and there is time before the presentation, whatever the primary result was.
+It is reported as a secondary analysis, separately and pooled with the held-out set. The 100
+held-out tasks remain the primary result.
 
 ## 12. Limits of what the result can claim
 

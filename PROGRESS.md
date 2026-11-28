@@ -19,6 +19,46 @@ goes into a new entry.
 
 ---
 
+## 2026-11-29: First commits and decisions on open points
+
+**Members:** Ivan Logutov.
+
+**Completed:**
+- Made the first five commits: proposal, protocol with requirements and backlog, scaffolding,
+  package skeleton, progress log.
+- Replaced the list of questions for the instructor with our own decisions and their reasons
+  (proposal, section 16).
+
+**Experiments and results:** none yet.
+
+**Design changes:**
+- The points the course requirements leave open are now team decisions, not open questions. The
+  main ones: what "matched budget" means, showing agents the function name and parameter names,
+  the metric definitions, the provider, independent checks for a user's own task, MBPP+ as the
+  additional tests, and recorded model sessions for the journey tests.
+- v1.0 moved from 2027-01-10 to 2027-01-03. Presentations are expected in early January and the
+  exact dates are not known, so everything a presentation needs is planned one week earlier. The
+  week of January 4 is a buffer, and the extension-set sweep moved into it.
+- Usability sessions moved to the week of December 28; participants are recruited in early
+  December.
+- If the pilot shows that many dev tasks fail only because the task text does not fix the output
+  format, the team decides before the protocol is frozen whether to show one original assert as
+  a public example. Before, this was a question for the instructor.
+
+**Obstacles and fixes:**
+- The previous entry planned to send questions to the instructor. We dropped that step: the
+  course leaves these points to the team, and the proposal states every decision with its reason.
+
+**Links:** commits `65dc303`, `f8ddb79`, `8ee1b50`, `f5d9bb5`, `ae748b4` (the first five). The
+changes described here are in the commit that adds this entry.
+
+**Next:**
+- Team review of the proposal and confirmation of responsibilities.
+- Create the GitHub repository, issues and milestones from the backlog.
+- Recruit three usability participants.
+- Start backlog items B-01 to B-07 (CI, settings, data fetch and split, sandbox, hidden-test
+  harness).
+
 ## 2026-11-28: Requirements analysis and project setup
 
 **Members:** Ivan Logutov.

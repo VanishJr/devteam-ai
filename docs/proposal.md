@@ -8,8 +8,8 @@
 | Group | GenAI_DSC120C_04: Wai Yan Tun, Ivan Logutov, Artur Yurchenko |
 | Topic | 7. DevTeam AI: Planner, Coder and Tester |
 
-Points marked **Assumption** are our reading of the course requirements. We work on that basis
-until the instructor says otherwise; the open questions are listed in section 16.
+Where the course requirements leave room, we decided ourselves. These decisions and their reasons
+are collected in section 16.
 
 - The requirement checklist with IDs (F, N, D, E, R) is in [requirements.md](requirements.md).
 - The evaluation protocol is in [protocol.md](protocol.md). Section 10 summarises it.
@@ -122,14 +122,14 @@ of the repository.
 - **Extension set:** all other eligible tasks, at most 241, for a secondary analysis (section 10).
 - The three ID lists are committed together before any prompt is written. The few-shot IDs are not
   used.
-- **Hidden tests:** the original asserts of each task and its MBPP+ tests. **Assumption:** MBPP+
-  covers the "additional generated or fault-oriented tests" the requirements ask for (open
-  question 8).
+- **Hidden tests:** the original asserts of each task and its MBPP+ tests. We count the MBPP+
+  tests as the "additional generated or fault-oriented tests" the requirements ask for (decision
+  6 in section 16).
 - **Function signatures.** Only 14 of the 378 task texts name the function that the tests call.
   We copy the function name and the parameter names from the `def` line of the MBPP+ reference
-  solution and give agents only that. **Assumption:** this is acceptable (open question 3). If
-  not, agents get the task text alone and the scorer binds the candidate's single top-level
-  function to the expected name.
+  solution and give agents only that (decision 2 in section 16). As a fallback, the split can
+  also produce task records without signatures; the scorer would then bind the candidate's single
+  top-level function to the expected name.
 
 **Known limitations of the data.**
 
@@ -331,8 +331,8 @@ than correct ones ([protocol.md](protocol.md), section 5).
   may add acceptance checks at intake that no agent ever sees; they run once, after the loop has
   ended. A result is offered for review when all tester tests and all held-back checks pass, and
   it is exported only after human approval. Without held-back checks, the review page and the
-  export report say "passed agent tests only, not independently verified". **Assumption:** this
-  reading of "independent checks" is acceptable (open question 7).
+  export report say "passed agent tests only, not independently verified" (decision 5 in section
+  16).
 
 **Prompt development.** Prompts are written and tuned on the dev set only. Every prompt has a
 version id that is stored with each call. Each variant gets the same number of tuning rounds, and
@@ -446,7 +446,7 @@ together with the product design: evidence bundle, approval gate and tamper-evid
 | Agent-test quality (secondary) | Share of agent-written tests that the reference solution passes; runs that ended with all agent tests passing but are not solved, and the reverse |
 | Stop reasons (secondary) | Per variant: tests passed, iteration limit, token cap, malformed output |
 
-**Assumption:** these definitions are acceptable (open question 4).
+The course names these measures and leaves their definition to us (decision 3 in section 16).
 
 ### Statistics
 
@@ -458,7 +458,8 @@ together with the product design: evidence bundle, approval gate and tamper-evid
 - With 100 tasks we expect to detect a true difference of roughly 8 to 10 percentage points or
   more. A smaller difference will probably come out as inconclusive, and we will say so.
 - To make an inconclusive result less likely, the same frozen protocol is run on the extension set
-  if the budget allows, as a secondary analysis. The 100 held-out tasks stay the primary result.
+  if budget and time allow, as a secondary analysis. The 100 held-out tasks stay the primary
+  result.
 
 ### The model
 
@@ -507,8 +508,9 @@ The product is accepted when all of these hold:
 J1 to J5 are the five required journeys. Each has a fixed task text and a recorded LLM session in
 `tests/journeys/fixtures/`, replayed by a scripted LLM, so input and outcome are identical on
 every run. The tasks are our own and are not taken from the benchmark. J1 to J3 are also shown
-live with a real model at the demonstration. **Assumption:** recorded sessions are an acceptable
-form of "reproducible inputs and expected outcomes" (open question 9).
+live with a real model at the demonstration. A live model never gives the same output twice, so
+a recorded session is how we get "reproducible inputs and expected outcomes" (decision 7 in
+section 16).
 
 ### J1. From task to approved export
 
@@ -591,14 +593,15 @@ This is the failure and recovery case.
 
 ## 12. Milestones
 
-Presentations take place in the last two weeks of the semester. **Assumption:** that is from 11
-January 2027 (open question 1); we adjust the plan when the dates are announced.
+Presentations take place in the last two weeks of the semester, which we expect in early January
+2027. The exact dates are not announced yet, so everything a presentation needs is planned to be
+ready by 3 January. The week after that is a buffer.
 
 | Release | Date | Content | Reproducible evidence |
 |---|---|---|---|
 | v0.1 feasibility and baseline | 2026-12-13 | Data download and split, Docker sandbox, hidden-test harness, reference check, frozen task lists, LLM gateway with budget, event log, the one-shot baseline, scorer, pilot, a first dashboard page | One command runs the one-shot baseline on five dev tasks and prints scores |
 | v0.2 integrated workflow | 2026-12-27 | The loop with all four iterative variants, resume, replay and retry, the dashboard with history, diffs, approval and export, leak audit, dress rehearsal, frozen protocol | Journeys J1 to J5 pass; the dress-rehearsal report can be regenerated |
-| v1.0 tested product and evidence | 2027-01-10 | Official sweep with ablations, extension set, usability review, evaluation report, final README | The report can be regenerated from the stored logs and scores |
+| v1.0 tested product and evidence | 2027-01-03 | Official sweep with ablations, usability review, evaluation report, final README | The report can be regenerated from the stored logs and scores |
 
 | Week | Focus |
 |---|---|
@@ -606,9 +609,8 @@ January 2027 (open question 1); we adjust the plan when the dates are announced.
 | Dec 7 to 13 | Reference check and frozen task lists, engine core, gateway, ledger, logs, one-shot baseline, pilot, first dashboard page, **v0.1** |
 | Dec 14 to 20 | Loop and the four iterative variants, prompt development on the dev set, resume, replay and retry, dashboard: intake, timeline, revisions and diffs |
 | Dec 21 to 27 | Dashboard: review, approval, export; leak audit; journey tests; dress rehearsal; protocol frozen; **v0.2** |
-| Dec 28 to Jan 3 | Official sweep, scoring, analysis, extension set |
-| Jan 4 to 10 | Usability sessions (participants are recruited in December), fixes, evaluation report, final README, **v1.0** |
-| From Jan 11 | Rehearsal; each member explains every part |
+| Dec 28 to Jan 3 | Official sweep, scoring, analysis, evaluation report; usability sessions (participants are recruited in early December) and fixes; final README; **v1.0** |
+| Jan 4 to 10 | Buffer: extension set, remaining fixes, a rehearsal in which each member explains every part |
 
 Each release gets a tag, a short change log and a `PROGRESS.md` entry.
 
@@ -628,8 +630,8 @@ same amount of tuning before the official sweep.
 | Tester writes wrong tests | Correct code is rejected | Dispute step with a blind second derivation; agent-test quality metrics |
 | Coder and tester share one model's blind spots | Wrong code passes its tests | Hidden tests decide in the benchmark; held-back checks and the "agent tests only" label in the product |
 | Scope is too large for the time | Unfinished product or missing evaluation | Evaluation infrastructure first; a first dashboard page already in v0.1; the cut list below |
-| Holiday weeks: members or usability participants unavailable | Slipped v0.2 or missing usability review | Availability agreed in the first week; participants recruited in December; sessions in the week of Jan 4 |
-| Presentations start earlier than assumed | No time for v1.0 | v0.2 is already a demonstrable product; ask for the dates now (open question 1) |
+| Holiday weeks: members or usability participants unavailable | Slipped v0.2 or missing usability review | Availability agreed in the first week; participants recruited in early December; sessions in the week of Dec 28 |
+| Presentation dates are not known yet | Too little time for v1.0 | Everything a presentation needs is ready by Jan 3; v0.2 is already a demonstrable product; the week of Jan 4 is a buffer |
 | API cost or rate limits | Sweeps cannot finish | Token cap per run, USD cap per sweep, spend limit on the workspace, resumable sweeps, scripted LLM in tests |
 | The API credit belongs to one member | Official runs depend on one person | A dedicated key with a spend limit, shared with the team for the sweep weeks; the Gemini adapter as a fallback for development |
 | Live demo fails (network, provider) | Poor presentation | Recorded sessions can be replayed without network; a pre-run demo database |
@@ -697,27 +699,23 @@ funding.
 thousand LLM calls and several thousand container starts. Runs execute a few at a time, and the
 gateway stays below the provider's per-minute limits.
 
-## 16. Open questions
+## 16. Decisions where the requirements leave room
 
-Sent to the instructor; until answered we proceed as described in this proposal.
+The course requirements leave several points open. We read that as room for the team to decide.
+These are the decisions that shape the project, each with its reason. The full list is in
+[requirements.md](requirements.md).
 
-1. What are the exact presentation dates, and do the proposal or the releases have their own
-   deadlines?
-2. Is an equal cap on total tokens per run, together with a comparison at equal actual spend, an
-   acceptable reading of "matched budget"?
-3. MBPP task texts often do not name the function the hidden tests call. We plan to copy only the
-   function name and parameter names from the reference solution's `def` line and show that to
-   the agents. Is that acceptable, or must agents get the task text alone?
-4. Are our metric definitions acceptable (section 10)?
-5. Does the live demonstration run on our own laptop, with Docker and internet access?
-6. Is a paid Claude API key acceptable for the official runs, given that a free Gemini key also
-   works with the application?
-7. For a task typed in by a user, with no MBPP hidden tests, what counts as the independent checks
-   the result must pass: checks the user supplies and no agent sees, as we plan, or is the tester
-   agent's blind test suite plus human approval enough?
-8. Do the published MBPP+ tests satisfy "additional generated or fault-oriented tests"?
-9. Is replaying recorded model sessions an acceptable way to give the journey tests "reproducible
-   inputs and expected outcomes"?
+| # | Open point | Our decision | Why |
+|---|---|---|---|
+| 1 | What "matched budget" means | The same cap on total tokens per run for every variant, plus a comparison at equal tokens actually spent | With a cap alone, the team could win simply by spending more. The course asks whether collaboration is a real improvement "or merely higher API use" |
+| 2 | Task texts rarely name the function that the hidden tests call | Agents see the function name and the parameter names, copied from the `def` line of the reference solution, and nothing else from the hidden side | Without the name, correct code would fail the hidden tests for a naming reason, which measures nothing. The usual MBPP prompt shows a test, which reveals more than a name. The split can also produce records without signatures |
+| 3 | Regression rate, execution cost, collaborative overhead and valid code are not defined | We define them in section 10 and in the protocol, and freeze the definitions before any held-out run | The course names the measures and leaves the definitions to the team. Fixing them in advance means they cannot be chosen after the results are in |
+| 4 | Which LLM provider | Claude with a paid key for the official runs; a Gemini adapter so that anyone can run the application with a free key | The requirements allow affordable APIs and name no provider. Free-tier request limits cannot carry a sweep of several thousand calls |
+| 5 | "Independent checks" for a user's own task, where no hidden tests exist | Checks the user supplies and no agent sees. Without them the result is labelled "passed agent tests only" | The course separates independent scoring from agent-generated tests, so the tester's own tests cannot be the independent check |
+| 6 | "Additional generated or fault-oriented tests" | The published MBPP+ tests as extra hidden tests, and the tester's own adversarial tests inside the loop | The MBPP+ tests were generated to catch wrong solutions that the original asserts let through. They are public and reproducible |
+| 7 | "Reproducible inputs and expected outcomes" with a model that is not deterministic | Journey tests replay recorded model sessions; three journeys are also shown live | A recording is the only way to get the same failure on every run |
+| 8 | Presentation dates | Expected in early January 2027. Everything a presentation needs is ready by 3 January | The exact dates are not announced, so we plan for the earliest likely one |
+| 9 | Where the demonstration runs | On our own laptop with Docker. Recorded sessions and a pre-run database work without internet | A provider or network failure must not stop the demonstration |
 
 ## 17. Glossary
 

@@ -64,8 +64,6 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 - [ ] A CODEOWNERS file asks for a second reviewer on `src/devteam/scoring/`,
       `src/devteam/benchmark/`, `src/devteam/llm/budget.py`, `pyproject.toml`, `splits/` and
       `docs/protocol.md`.
-- [ ] The open questions in proposal section 16 have been sent to the instructor; the date is in
-      `PROGRESS.md`.
 - [ ] Each member has confirmed availability for the holiday weeks and both presentation weeks.
 
 **Requirements:** R2, R7, R10; team practice (license, branch protection)
@@ -122,8 +120,8 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 - [ ] A unit test proves the same on made-up records, because the real data is not available in
       CI.
 - [ ] `PublicTask` has no field that could hold tests or solutions.
-- [ ] The split can also write public records without signatures, in case the instructor refuses
-      open question 3.
+- [ ] The split can also write public records without signatures, as a fallback (proposal section
+      16, decision 2).
 - [ ] The command never writes to `splits/`.
 
 **Requirements:** N4, D1
@@ -401,8 +399,8 @@ held-out.
 - [ ] Every failure is labelled "format not fixed by the task text" or "logic", and the share of
       each is reported.
 - [ ] The pilot is written up in `PROGRESS.md`, including what it cost.
-- [ ] If the first kind of failure exceeds 10% of the dev tasks, the question in protocol section
-      5 goes to the instructor.
+- [ ] If the first kind of failure exceeds 10% of the dev tasks, the team takes the decision
+      described in protocol section 5 and records it in `PROGRESS.md`.
 - [ ] The token cap and the iteration limit stay provisional until the dress rehearsal (B-31).
 
 **Requirements:** E1, N5, N8
@@ -456,7 +454,7 @@ Outlines. Each item gets full acceptance criteria when v0.1 is released.
 | B-32 | Journey fixtures and journey tests J1 to J5 | P0 | E4, E5 | Five journey tests pass in CI on recorded sessions |
 | B-33 | Release v0.2 | P0 | R4, R6 | Tag, change log, `PROGRESS.md` entry, README updated |
 
-## v1.0: tested product and evidence (2027-01-10)
+## v1.0: tested product and evidence (2027-01-03)
 
 Outlines. Each item gets full acceptance criteria when v0.2 is released.
 
@@ -464,7 +462,7 @@ Outlines. Each item gets full acceptance criteria when v0.2 is released.
 |---|---|---|---|---|
 | B-34 | Official sweep on the held-out set | P0 | E1, E2, E3 | 1,500 runs from the manifest are final and the sweep is closed, within the USD cap |
 | B-35 | Scoring, leak audit and analysis of the official sweep | P0 | E1, E6, N7 | Two scoring passes agree; the audit reports no leak; the decision rule gives its verdict |
-| B-36 | Extension-set sweep | P1 | E1 | Run under the same frozen protocol if the budget rule in protocol section 11 allows |
+| B-36 | Extension-set sweep | P1 | E1 | Run under the same frozen protocol, in the buffer week after v1.0, if the rule in protocol section 11 allows |
 | B-37 | Evaluation report | P0 | E6, R8 | Every failed task is listed by cause; cost and trade-offs are reported; the report can be regenerated from stored data |
 | B-38 | Usability review | P0 | E7 | Three people outside the team each completed two tasks; difficulties are logged in `docs/usability/`; one improvement is shipped or a decision not to change is justified |
 | B-39 | Experiment results in the dashboard | P1 | F14 | The dashboard shows the generated report for a scored sweep |
