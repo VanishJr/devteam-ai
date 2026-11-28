@@ -1,0 +1,78 @@
+[project]
+name = "devteam-ai"
+version = "0.0.0"
+description = "Planner, coder and tester agents with sandboxed execution and a budget-matched evaluation on MBPP."
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = []
+
+[project.scripts]
+devteam = "devteam.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/devteam"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# "live" tests make paid calls to a real provider and never run by default.
+# "docker" tests skip themselves when no Docker daemon is running.
+addopts = ["--import-mode=importlib", "--strict-markers", "-m", "not live"]
+markers = [
+    "docker: needs a running Docker daemon",
+    "live: makes a paid call to a real LLM provider; run only with a team member's OK",
+]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# S102 and S307 forbid exec and eval (rule 3 in AGENTS.md).
+# D100 and D104 require a docstring in every module and package (rule 13 in AGENTS.md).
+select = ["E", "F", "I", "B", "UP", "S102", "S307", "D100", "D104"]
+
+# Rule 1 in AGENTS.md. Run-time code is everything that can put text into a prompt.
+[tool.importlinter]
+root_package = "devteam"
+
+[[tool.importlinter.contracts]]
+name = "Run-time code never imports hidden-test code"
+type = "forbidden"
+source_modules = [
+    "devteam.agents",
+    "devteam.orchestrator",
+    "devteam.llm",
+    "devteam.web",
+    "devteam.evaluation.runner",
+]
+forbidden_modules = [
+    "devteam.scoring",
+    "devteam.benchmark.fetch",
+    "devteam.benchmark.split",
+    "devteam.benchmark.freeze",
+]
+
+[[tool.importlinter.contracts]]
+name = "Agents and sweeps never read scores"
+type = "forbidden"
+source_modules = [
+    "devteam.agents",
+    "devteam.orchestrator",
+    "devteam.llm",
+    "devteam.evaluation.runner",
+]
+forbidden_modules = [
+    "devteam.evaluation.metrics",
+    "devteam.evaluation.report",
+]
+
+[dependency-groups]
+dev = [
+    "import-linter>=2.17",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]

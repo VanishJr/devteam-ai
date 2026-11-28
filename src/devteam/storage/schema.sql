@@ -1,0 +1,12 @@
+-- DevTeam AI schema (placeholder; implemented by backlog item B-11).
+--
+-- Planned tables:
+--   events     append-only, each row stores the hash of the previous row
+--   artifacts  content-addressed code revisions, test suites and logs
+--   llm_calls  every attempt of every request and response, with model
+--              configuration, token usage and the tagged request parts
+--
+-- Triggers will reject UPDATE and DELETE on events and artifacts.
+--
+-- Hidden-test results are not stored here. They live in a separate database
+-- file that only devteam.scoring writes.
