@@ -1,0 +1,69 @@
+# DevTeam AI
+
+Three LLM agents, a planner, a coder and a tester, will turn a short programming requirement into
+a Python function that has actually been executed and checked, not just agreed upon.
+
+> **Status (2026-11-28): project setup.** The repository contains the proposal, the evaluation
+> protocol, the requirement checklist, the backlog and an empty package skeleton. There is no
+> application logic yet. Weekly progress is recorded in [PROGRESS.md](PROGRESS.md).
+
+## What it will do
+
+1. You submit a small programming specification in a web dashboard.
+2. The **planner** breaks it into steps and acceptance criteria.
+3. The **coder** writes the function.
+4. The **tester** writes normal and adversarial tests without seeing the implementation. The
+   application runs them in an isolated sandbox.
+5. The tester turns failed tests into concrete change requests for the coder. The loop is bounded
+   by an iteration limit and a token cap.
+6. You review the diffs and the test report, approve, and export the result.
+
+Every code revision, test result and decision is kept in an append-only history. It can be
+replayed and retried from a checkpoint, and a later edit to it would be detected.
+
+## Research question
+
+Does a three-role team solve more tasks than a single coding agent that gets the same token
+budget, or does it only spend more? We answer this on 100 held-out
+[MBPP](https://github.com/google-research/google-research/tree/master/mbpp) tasks with hidden
+tests. Five systems are compared: a one-shot agent, an iterative agent, the team, the team without
+a planner and the team without a tester.
+
+## Team
+
+Group GenAI_DSC120C_04, Deep Learning / Generative AI (DSC120C), University of Europe for Applied
+Sciences.
+
+- Wai Yan Tun
+- Ivan Logutov
+- Artur Yurchenko
+
+## Development setup
+
+Requires [uv](https://docs.astral.sh/uv/) and, later, Docker.
+
+```bash
+uv sync
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+uv run lint-imports
+```
+
+Copy `.env.example` to `.env` and add an API key once the LLM gateway exists. Instructions for
+running the application and the evaluation are added with the first release (v0.1).
+
+## Documentation
+
+- [docs/proposal.md](docs/proposal.md): problem, users, architecture, methodology, milestones,
+  glossary
+- [docs/protocol.md](docs/protocol.md): evaluation protocol
+- [docs/requirements.md](docs/requirements.md): requirement checklist
+- [docs/backlog.md](docs/backlog.md): prioritized work items with acceptance criteria
+- [PROGRESS.md](PROGRESS.md): weekly progress log
+
+## Data and licenses
+
+MBPP is released under CC-BY-4.0 and MBPP+ under Apache-2.0. Neither dataset is stored in this
+repository; a script will download them locally (backlog B-04). See the license review in the
+proposal.

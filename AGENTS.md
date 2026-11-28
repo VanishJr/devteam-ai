@@ -1,0 +1,113 @@
+# AGENTS.md
+
+Shared context for every AI coding assistant used on this project (Claude Code, Codex, Cursor,
+Copilot) and a quick orientation for humans. Keep it short and current.
+
+## Project
+
+DevTeam AI will be a web application in which three LLM agents (planner, coder, tester) turn a
+short programming requirement into a verified Python function. Generated code and tests run in a
+sandbox, failed tests go back to the coder as change requests, and the loop stops at a fixed
+iteration limit and token cap. A human reviews the diff and the test report before anything is
+exported.
+
+It is also an experiment: does the three-role team solve more tasks than a single agent under the
+same token cap, and at the same actual spend? We measure this on 100 held-out MBPP tasks with
+hidden tests.
+
+University team project: Deep Learning / Generative AI (DSC120C), group GenAI_DSC120C_04.
+
+**Status:** scaffolding only. Modules are stubs with docstrings; there is no application logic yet.
+
+| Read this | For |
+|---|---|
+| `docs/requirements.md` | The requirement checklist (IDs F, N, D, E, R) and our interpretations |
+| `docs/proposal.md` | Architecture, methodology, milestones, and a glossary of our terms |
+| `docs/protocol.md` | The evaluation protocol: variants, budget rules, metrics, decision rule |
+| `docs/backlog.md` | Work items with acceptance criteria |
+| `PROGRESS.md` | Dated weekly progress log |
+
+## Stack
+
+- Python 3.13, managed with `uv`
+- FastAPI + Jinja2 + HTMX: server-rendered dashboard, one process
+- SQLite: append-only, hash-chained event log plus content-addressed artifacts
+- Docker: one disposable container per execution of generated code
+- LLM: Claude for official runs, Gemini as a second adapter, both behind our own gateway
+- Tooling: pytest, ruff, import-linter
+
+## Layout
+
+```
+src/devteam/
+  cli.py         the `devteam` command; each subcommand imports only what it needs
+  config.py      typed settings (no path to hidden data)
+  export.py      export bundle
+  domain/        validated handoffs and events (pure data)
+  llm/           gateway: provider adapters, budget ledger, call log, prices
+  agents/        planner, coder, tester, single agent, prompts/
+  orchestrator/  state machine, variants, resume / replay / retry
+  sandbox/       Docker runner and its image
+  storage/       SQLite schema, event log, artifacts
+  benchmark/     MBPP fetch, public/hidden split, list freeze, public task access
+  scoring/       hidden tests, reference check, scorer, scores database, leak audit
+  evaluation/    runner (run-time side); metrics and report (scoring side)
+  web/           dashboard
+tests/           unit/, integration/, journeys/
+splits/          frozen task-ID lists (IDs only)
+docs/            requirements, proposal, protocol, backlog
+data/, var/      local only, gitignored
+```
+
+## Commands
+
+```bash
+uv sync                      # install
+uv run pytest                # tests (never the ones marked `live`)
+uv run ruff check .          # lint
+uv run ruff format .         # format
+uv run lint-imports          # check the hidden-data import contracts
+```
+
+Commands for running the app, building the sandbox image, fetching data and running sweeps are
+added here as they land.
+
+## Rules
+
+1. **Hidden tests stay hidden.** No prompt ever contains MBPP tests, MBPP+ tests, reference
+   solutions or a user's held-back acceptance checks. Only `devteam.scoring`,
+   `devteam.benchmark.fetch` and `devteam.benchmark.split` touch hidden data. Run-time code
+   (`agents`, `orchestrator`, `llm`, `web`, `evaluation.runner`) must not import them, and agents
+   and sweeps must not read scores. `uv run lint-imports` checks both. As an assistant, do not
+   read or copy anything from `data/raw/` or `data/hidden/` into prompts, fixtures, tests, docs or
+   chat, and do not tune prompts on tasks in `splits/heldout_100.txt` or `splits/extension.txt`.
+2. **No secrets in git.** Keys live in `.env`, which is gitignored. Only `.env.example` is
+   committed. `docs/course/`, `data/` and `var/` are never committed.
+3. **Generated code runs only in the sandbox.** Never `exec`, `eval` or otherwise run
+   model-written code on the host, in tests or in tooling.
+4. **All LLM calls go through `devteam.llm`.** No provider SDK imports anywhere else. The gateway
+   enforces the token cap and logs every call.
+5. **History is append-only.** Never update or delete rows in the event log or the artifact
+   store. A correction is a new event.
+6. **One engine for every variant.** Baselines and ablations are configurations of the same
+   engine with the same prompt templates, token cap and sandbox, not separate scripts.
+7. **Never weaken a guard.** That means the import contracts, the frozen lists in `splits/`,
+   budgets and sandbox limits, and `docs/protocol.md` once it is tagged. If a guard is in your
+   way, stop and ask.
+8. **No paid or long runs without the human's explicit OK:** tests marked `live`, the pilot,
+   sweeps.
+9. **`PROGRESS.md` is updated at least once a week** with a dated entry: what was completed, who
+   did it, experiments and results, design changes, obstacles and fixes, links to commits and
+   issues. Past entries are never rewritten.
+10. **Commits:** a conventional tag plus 3 to 4 words, for example `docs: add project proposal`.
+    Tags: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `ci`. No trailers: no
+    `Co-Authored-By`, no "Generated with ..." lines. Requirement and issue IDs go in the pull
+    request, not in the commit subject. Pull requests are merged with "Rebase and merge" only.
+    Keep commits small. Assistants never commit or push without the human's explicit OK.
+11. **Dependencies and tests.** Add packages with `uv add` and commit `uv.lock`. Unit tests use
+    the scripted LLM and the fake sandbox: no network, no Docker, no provider calls.
+12. **English only** in the repository: code, comments, docs and commit messages.
+13. **Keep it explainable.** Any of the three team members must be able to explain any part of the
+    system. Prefer simple, explicit code. Give every module a docstring that says what it is
+    responsible for. Use the terms of the glossary in `docs/proposal.md`. Update `README.md`,
+    `docs/` and this file when behavior, structure or commands change.
