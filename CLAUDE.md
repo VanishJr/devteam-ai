@@ -2,11 +2,18 @@
 
 ## Claude Code
 
-- **Attribution is off.** Each team member disables it in their own `.claude/settings.local.json`
-  (gitignored). Do not add trailers by hand either.
+- **Attribution.** A commit may end with a `Co-Authored-By` trailer. Never put a link to an
+  assistant session into a commit, a pull request or an issue. Each team member sets this in
+  their own `.claude/settings.local.json` (gitignored):
 
   ```json
-  { "attribution": { "commit": "", "pr": "", "sessionUrl": false } }
+  {
+    "attribution": {
+      "commit": "Co-Authored-By: Claude <noreply@anthropic.com>",
+      "pr": "",
+      "sessionUrl": false
+    }
+  }
   ```
 
 - Load the `claude-api` skill before editing `src/devteam/llm/anthropic_adapter.py`. Model IDs and
