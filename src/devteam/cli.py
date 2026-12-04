@@ -1,19 +1,123 @@
 """Command-line entry point (`devteam`).
 
-Planned subcommands, each added by its backlog item:
+Subcommands, each filled in by its backlog item:
 
 - run-time side: `serve` (dashboard), `run` (one task), `eval` (sweep);
 - data side: `data fetch`, `data split`, `data freeze`;
-- scoring side: `preflight` (reference check), `score`, `audit`, `report`.
+- scoring side: `preflight` (reference check), `score`, `report`. `audit` follows later.
 
-Each subcommand imports only the modules it needs, inside its own function. A `run`,
-`eval` or `serve` process therefore never loads scoring code, and the engine checks this
-at the start of every run.
+How to add or fill in a subcommand: write one function `cmd_<name>(args) -> int` that
+returns the exit code, and register it with one `_register` line in `build_parser`.
+`_register` returns the subcommand's parser, so its arguments are added right below.
+
+Each function imports the modules it needs inside its own body. A `run`, `eval` or
+`serve` process therefore never loads scoring code, and the engine checks this at the
+start of every run. Keep the imports at the top of this file free of `devteam`
+subpackages.
 
 Requirements (docs/requirements.md): N8, E1, E2, E3.
 """
 
+import argparse
+import sys
+from collections.abc import Callable, Sequence
 
-def main() -> None:
-    """Entry point stub; subcommands arrive with their backlog items."""
-    raise SystemExit("devteam: not implemented yet, see docs/backlog.md")
+from devteam import __version__
+
+CommandFunction = Callable[[argparse.Namespace], int]
+
+
+def _not_implemented(command: str, backlog_item: str) -> int:
+    """Say which backlog item brings the command and return a failing exit code."""
+    print(
+        f"devteam {command}: not implemented yet, arrives with {backlog_item} (docs/backlog.md)",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    """Start the dashboard."""
+    return _not_implemented("serve", "B-20")
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    """Run one variant on one task."""
+    return _not_implemented("run", "B-16")
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    """Run a sweep: variants over a task list for a number of repetitions."""
+    return _not_implemented("eval", "B-18")
+
+
+def cmd_data_fetch(args: argparse.Namespace) -> int:
+    """Download MBPP and MBPP+ into the raw data folder."""
+    return _not_implemented("data fetch", "B-04")
+
+
+def cmd_data_split(args: argparse.Namespace) -> int:
+    """Write public and hidden records to separate folders."""
+    return _not_implemented("data split", "B-05")
+
+
+def cmd_data_freeze(args: argparse.Namespace) -> int:
+    """Sample and freeze the held-out, dev and extension lists."""
+    return _not_implemented("data freeze", "B-09")
+
+
+def cmd_preflight(args: argparse.Namespace) -> int:
+    """Check every reference solution against its hidden tests."""
+    return _not_implemented("preflight", "B-08")
+
+
+def cmd_score(args: argparse.Namespace) -> int:
+    """Run saved revisions against the hidden tests."""
+    return _not_implemented("score", "B-17")
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    """Print pass rate, tokens and USD per variant for a scored sweep."""
+    return _not_implemented("report", "B-18")
+
+
+def _register(
+    group: argparse._SubParsersAction,
+    name: str,
+    function: CommandFunction,
+    help_text: str,
+) -> argparse.ArgumentParser:
+    """Add one subcommand to `group` and return its parser for further arguments."""
+    parser = group.add_parser(name, help=help_text, description=help_text)
+    parser.set_defaults(function=function)
+    return parser
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the parser with every subcommand registered."""
+    parser = argparse.ArgumentParser(
+        prog="devteam", description="DevTeam AI: planner, coder and tester agents."
+    )
+    parser.add_argument("--version", action="version", version=f"devteam {__version__}")
+    commands = parser.add_subparsers(metavar="COMMAND", required=True)
+
+    _register(commands, "serve", cmd_serve, "start the dashboard")
+    _register(commands, "run", cmd_run, "run one variant on one task")
+    _register(commands, "eval", cmd_eval, "run a sweep over a task list")
+
+    data = commands.add_parser("data", help="fetch, split and freeze benchmark data")
+    data_commands = data.add_subparsers(metavar="COMMAND", required=True)
+    _register(data_commands, "fetch", cmd_data_fetch, "download MBPP and MBPP+")
+    _register(data_commands, "split", cmd_data_split, "write public and hidden records")
+    _register(data_commands, "freeze", cmd_data_freeze, "freeze the task lists")
+
+    _register(commands, "preflight", cmd_preflight, "check the reference solutions")
+    _register(commands, "score", cmd_score, "score saved revisions on hidden tests")
+    _register(commands, "report", cmd_report, "print the metrics of a scored sweep")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Parse the command line, call the chosen subcommand, return its exit code."""
+    args = build_parser().parse_args(argv)
+    return args.function(args)
