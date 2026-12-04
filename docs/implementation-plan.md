@@ -94,25 +94,28 @@ In `devteam.domain.models`:
 TestOutcome = Literal["pass", "fail", "error", "timeout", "not_run"]
 EndReason = Literal["completed", "timeout", "out_of_memory", "output_limit", "crashed"]
 
+
 class TestCase(BaseModel):
-    test_id: str                         # unique inside one execution
-    source: str                          # Python statements run after the code is loaded
-    expect_final_line: str | None = None # if set, the test passes only if its stdout ends with it
+    test_id: str  # unique inside one execution
+    source: str  # Python statements run after the code is loaded
+    expect_final_line: str | None = None  # if set, the test passes only if its stdout ends with it
+
 
 class TestResult(BaseModel):
     test_id: str
-    outcome: TestOutcome                 # fail = AssertionError, error = any other exception
-    message: str                         # exception type and text, cut to 2,000 characters
+    outcome: TestOutcome  # fail = AssertionError, error = any other exception
+    message: str  # exception type and text, cut to 2,000 characters
     stdout: str
-    truncated: bool                      # output was cut at the output limit
+    truncated: bool  # output was cut at the output limit
     duration_s: float
 
+
 class ExecutionReport(BaseModel):
-    load_error: str | None               # the code itself did not load (syntax error, import ...)
-    results: list[TestResult]            # one per TestCase, in order
+    load_error: str | None  # the code itself did not load (syntax error, import ...)
+    results: list[TestResult]  # one per TestCase, in order
     end_reason: EndReason
     duration_s: float
-    image: str                           # sandbox image tag and digest
+    image: str  # sandbox image tag and digest
 ```
 
 - With an empty test list an execution only loads the code. B-20 uses this.
@@ -128,15 +131,18 @@ In `devteam.sandbox.base`:
 ```python
 @dataclass(frozen=True)
 class SandboxLimits:
-    timeout_s: float = 10      # wall clock for the whole execution
+    timeout_s: float = 10  # wall clock for the whole execution
     memory_mb: int = 256
     cpus: float = 1
     pids: int = 64
     scratch_mb: int = 16
     output_mb: int = 1
 
+
 class Sandbox(Protocol):
-    def execute(self, code: str, tests: Sequence[TestCase], limits: SandboxLimits) -> ExecutionReport: ...
+    def execute(
+        self, code: str, tests: Sequence[TestCase], limits: SandboxLimits
+    ) -> ExecutionReport: ...
 ```
 
 - `DockerSandbox` in `docker_runner.py` and `FakeSandbox` in `fake.py` implement it.
@@ -151,12 +157,14 @@ In `devteam.domain.models` (the type) and `devteam.benchmark.public` (the loader
 ```python
 class FunctionSignature(BaseModel):
     name: str
-    parameters: list[str]      # as written in the def line, defaults included: ["s", "n=2"]
+    parameters: list[str]  # as written in the def line, defaults included: ["s", "n=2"]
+
 
 class PublicTask(BaseModel):
     task_id: int
     text: str
-    signature: FunctionSignature | None   # None only in the fallback mode of B-05
+    signature: FunctionSignature | None  # None only in the fallback mode of B-05
+
 
 def load_public_task(task_id: int) -> PublicTask: ...
 def load_task_ids(split: Literal["heldout_100", "dev", "extension"]) -> list[int]: ...
@@ -174,9 +182,11 @@ the leak audit agree on the shape.
 ```python
 PartOrigin = Literal["template", "task_field", "model_output", "sandbox_output"]
 
+
 class RequestPart(BaseModel):
     origin: PartOrigin
     text: str
+
 
 class LLMRequest(BaseModel):
     role: Literal["planner", "coder", "tester", "single"]
@@ -185,16 +195,19 @@ class LLMRequest(BaseModel):
     parts: list[RequestPart]
     output_schema: dict | None
 
+
 class TokenUsage(BaseModel):
     input_tokens: int
-    output_tokens: int          # thinking tokens included
+    output_tokens: int  # thinking tokens included
     cached_input_tokens: int = 0
+
 
 class LLMResponse(BaseModel):
     text: str
     usage: TokenUsage
-    model_id: str               # as returned by the provider
+    model_id: str  # as returned by the provider
     stop: Literal["end", "max_tokens", "refusal"]
+
 
 class LLMClient(Protocol):
     def complete(self, request: LLMRequest, max_output_tokens: int) -> LLMResponse: ...
@@ -206,22 +219,25 @@ The dashboard never talks to the database or to the agents directly. It calls tw
 
 ```python
 # devteam.orchestrator.engine
-def start_run(spec: TaskSpec, variant: str = "single-oneshot") -> str: ...   # returns run_id
+def start_run(spec: TaskSpec, variant: str = "single-oneshot") -> str: ...  # returns run_id
+
 
 # devteam.storage.queries  (read-only, built from the event log)
 class RunSummary(BaseModel):
     run_id: str
     task_title: str
     variant: str
-    state: str                 # a state name from proposal section 6, or "interrupted"
+    state: str  # a state name from proposal section 6, or "interrupted"
     tokens_used: int
     started_at: datetime
 
+
 class RunDetail(RunSummary):
-    events: list[dict]         # event type, time and payload, in order
-    revisions: list[str]       # code of each revision, oldest first
+    events: list[dict]  # event type, time and payload, in order
+    revisions: list[str]  # code of each revision, oldest first
     last_execution: ExecutionReport | None
-    provenance: dict           # model id, prompt version, tokens per role
+    provenance: dict  # model id, prompt version, tokens per role
+
 
 def list_runs() -> list[RunSummary]: ...
 def get_run(run_id: str) -> RunDetail: ...
