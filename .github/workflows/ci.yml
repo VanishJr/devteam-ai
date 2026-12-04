@@ -38,17 +38,23 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
+      # Each check below runs even if an earlier one failed, so one run reports every
+      # problem. The job still fails if any step fails.
       - name: Lint
         run: uv run ruff check .
 
       - name: Format
+        if: success() || failure()
         run: uv run ruff format --check .
 
       - name: Import contracts
+        if: success() || failure()
         run: uv run lint-imports
 
       - name: Docker is available for the tests marked docker
+        if: success() || failure()
         run: docker info --format 'Docker {{.ServerVersion}}'
 
       - name: Tests
+        if: success() || failure()
         run: uv run pytest
