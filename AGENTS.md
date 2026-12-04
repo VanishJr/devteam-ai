@@ -33,6 +33,7 @@ Work toward v0.1 (2026-12-13) follows `docs/implementation-plan.md`.
 
 - Python 3.13, managed with `uv`
 - FastAPI + Jinja2 + HTMX: server-rendered dashboard, one process
+- Pydantic: validated, immutable handoff types and typed settings
 - SQLite: append-only, hash-chained event log plus content-addressed artifacts
 - Docker: one disposable container per execution of generated code
 - LLM: Claude for official runs, Gemini as a second adapter, both behind our own gateway
@@ -48,9 +49,9 @@ src/devteam/
   domain/        validated handoffs and events (pure data)
   llm/           gateway: provider adapters, budget ledger, call log, prices
   agents/        planner, coder, tester, single agent, prompts/
-  orchestrator/  state machine, variants, resume / replay / retry
+  orchestrator/  engine entry point, state machine, variants, resume / replay / retry
   sandbox/       Docker runner and its image
-  storage/       SQLite schema, event log, artifacts
+  storage/       SQLite schema, event log, artifacts, read model for the dashboard
   benchmark/     MBPP fetch, public/hidden split, list freeze, public task access
   scoring/       hidden tests, reference check, scorer, scores database, leak audit
   evaluation/    runner (run-time side); metrics and report (scoring side)
