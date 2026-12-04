@@ -3,7 +3,9 @@
 Work items for all three releases. Items for v0.1 are specified in full; items for v0.2 and v1.0
 are outlines that get full acceptance criteria when the previous release is out.
 
-- Each item becomes one GitHub issue. Copy the title, the reason and the acceptance criteria.
+- Each item is one GitHub issue with the same number: B-07 is issue #7. Step 0 of the
+  [implementation plan](implementation-plan.md) is issue #42. When an item's text changes here,
+  update its issue too.
 - **Priority:** P0 is required for the release, P1 is wanted, P2 is dropped first.
 - **Owner, Issue, PR, Closed** and **Done by** are filled in as the work happens. "Done by" says
   who actually did what, in one line.
@@ -34,7 +36,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-01 · CI pipeline · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #1 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** every push must run the tests and the hidden-data import contracts.
 
@@ -50,7 +52,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-02 · Repository housekeeping · P1
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #2 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** the instructor expects visible, continuous development by all three members.
 
@@ -70,7 +72,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-03 · Typed settings · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #3 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** one place for models, budgets, limits and paths. Almost every other item reads them.
 
@@ -86,7 +88,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-04 · Download MBPP and MBPP+ · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #4 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** the benchmark data must be obtainable by anyone with one command and never stored in git.
 
@@ -102,7 +104,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-05 · Public/hidden split, signatures and markers · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #5 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** agents may see the task text and the function signature, nothing else.
 
@@ -128,7 +130,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-06 · Sandbox image and Docker runner · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #6 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** generated code must be isolated and limited. This is the main technical risk.
 
@@ -157,7 +159,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-07 · Hidden-test harness · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #7 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** scoring must give the right answer for a known-correct and a known-wrong solution before
 anything depends on it.
@@ -176,7 +178,7 @@ anything depends on it.
 
 ### B-08 · Reference check for every pool task · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #8 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** a task whose own reference solution fails in our sandbox would be failed by every variant
 or flip between runs. We must find such tasks before the lists are frozen, not after.
@@ -195,7 +197,7 @@ or flip between runs. We must find such tasks before the lists are frozen, not a
 
 ### B-09 · Freeze the held-out, dev and extension lists · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #9 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** the task lists must be fixed before any prompt is written, or the results are not
 held-out.
@@ -217,7 +219,7 @@ held-out.
 
 ### B-10 · Domain types, events and the engine with variant configurations · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #10 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** every later item builds on these types, and events cannot be changed once written.
 
@@ -244,7 +246,7 @@ held-out.
 
 ### B-11 · Event log and artifact store · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #11 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** an unchangeable record is a core requirement and everything else writes to it.
 
@@ -260,7 +262,7 @@ held-out.
 
 ### B-12 · LLM gateway and scripted LLM · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #12 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** every model call must go through one point that can count and log.
 
@@ -276,7 +278,7 @@ held-out.
 
 ### B-13 · Claude adapter · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #13 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** official runs use Claude.
 
@@ -297,7 +299,7 @@ held-out.
 
 ### B-14 · Budget ledger · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #14 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** equal budgets are the basis of the comparison.
 
@@ -320,7 +322,7 @@ held-out.
 
 ### B-15 · LLM call log · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #15 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** provenance, resuming without paying twice, and input for the leak audit.
 
@@ -337,7 +339,7 @@ held-out.
 
 ### B-16 · The `single-oneshot` variant · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #16 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** the floor every other variant is compared with, and the first end-to-end run.
 
@@ -352,7 +354,7 @@ held-out.
 
 ### B-17 · Scorer command and scores database · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #17 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** success is decided by hidden tests, independently of the agents.
 
@@ -369,7 +371,7 @@ held-out.
 
 ### B-18 · Small sweep runner with cost guard · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #18 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** the pilot and the v0.1 evidence command need to run a variant over a task list.
 
@@ -387,7 +389,7 @@ held-out.
 
 ### B-19 · One-shot pilot on the dev set · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #19 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** measure how much room for improvement the benchmark model leaves, and what a run costs.
 
@@ -407,7 +409,7 @@ held-out.
 
 ### B-20 · First dashboard page · P1
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #20 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** v0.1 should already be an application, and the dashboard must not be built in one week.
 
@@ -422,7 +424,7 @@ held-out.
 
 ### B-21 · Release v0.1 · P0
 
-**Owner:** unassigned · **Issue:** – · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** unassigned · **Issue:** #21 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** a tagged, reproducible milestone is required.
 
