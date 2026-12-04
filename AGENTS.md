@@ -18,12 +18,14 @@ hidden tests.
 University team project: Deep Learning / Generative AI (DSC120C), group GenAI_DSC120C_04.
 
 **Status:** scaffolding only. Modules are stubs with docstrings; there is no application logic yet.
+Work toward v0.1 (2026-12-13) follows `docs/implementation-plan.md`.
 
 | Read this | For |
 |---|---|
 | `docs/requirements.md` | The requirement checklist (IDs F, N, D, E, R) and our interpretations |
 | `docs/proposal.md` | Architecture, methodology, milestones, and a glossary of our terms |
 | `docs/protocol.md` | The evaluation protocol: variants, budget rules, metrics, decision rule |
+| `docs/implementation-plan.md` | **Read before changing anything:** order of work, owners, contracts between modules, how to work on an item and get it reviewed |
 | `docs/backlog.md` | Work items with acceptance criteria |
 | `PROGRESS.md` | Dated weekly progress log |
 

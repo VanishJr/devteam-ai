@@ -60,6 +60,8 @@ running the application and the evaluation are added with the first release (v0.
 - [docs/protocol.md](docs/protocol.md): evaluation protocol
 - [docs/requirements.md](docs/requirements.md): requirement checklist
 - [docs/backlog.md](docs/backlog.md): prioritized work items with acceptance criteria
+- [docs/implementation-plan.md](docs/implementation-plan.md): order of work, owners, contracts
+  between modules, how changes are made and reviewed
 - [PROGRESS.md](PROGRESS.md): weekly progress log
 
 ## Data and licenses
