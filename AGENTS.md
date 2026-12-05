@@ -69,7 +69,7 @@ uv sync                      # install
 uv run pytest                # tests (never the ones marked `live`)
 uv run ruff check .          # lint
 uv run ruff format .         # format
-uv run lint-imports          # check the hidden-data import contracts
+uv run lint-imports          # check the import contracts: hidden data, provider SDKs
 ```
 
 Commands for running the app, building the sandbox image, fetching data and running sweeps are
