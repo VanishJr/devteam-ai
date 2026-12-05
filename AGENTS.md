@@ -103,10 +103,11 @@ added here as they land.
    did it, experiments and results, design changes, obstacles and fixes, links to commits and
    issues. Past entries are never rewritten.
 10. **Commits:** a conventional tag plus 3 to 4 words, for example `docs: add project proposal`.
-    Tags: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `ci`. No trailers: no
-    `Co-Authored-By`, no "Generated with ..." lines. Requirement and issue IDs go in the pull
-    request, not in the commit subject. Pull requests are merged with "Rebase and merge" only.
-    Keep commits small. Assistants never commit or push without the human's explicit OK.
+    Tags: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `ci`. A commit may end with a
+    `Co-Authored-By` trailer for an assistant. No "Generated with ..." lines and no links to
+    assistant sessions. Requirement and issue IDs go in the pull request, not in the commit
+    subject. Pull requests are merged with "Rebase and merge" only. Keep commits small.
+    Assistants never commit or push without the human's explicit OK.
 11. **Dependencies and tests.** Add packages with `uv add` and commit `uv.lock`. Unit tests use
     the scripted LLM and the fake sandbox: no network, no Docker, no provider calls.
 12. **English only** in the repository: code, comments, docs and commit messages.

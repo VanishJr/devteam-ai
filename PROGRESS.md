@@ -19,6 +19,63 @@ goes into a new entry.
 
 ---
 
+## 2026-12-05: Implementation plan, module contracts and CI
+
+**Members:** Ivan Logutov wrote the implementation plan, the contracts between modules and the CI
+pipeline. Artur Yurchenko joined the repository and is the reviewer of the open pull requests.
+Wai Yan Tun is invited.
+
+**Completed:**
+- Set up the GitHub repository: 42 issues created from the backlog, labels, and the milestones
+  v0.1, v0.2 and v1.0. Every backlog item links its issue.
+- Wrote the implementation plan (`docs/implementation-plan.md`): order of work, owners, the
+  contracts between modules, and how a change gets from a branch into `main`. Added a pull
+  request template that asks for evidence per acceptance criterion.
+- Step 0, the contracts in code (#44, in review): the execution types, the sandbox protocol and
+  its limits, the public task types, the LLM client types, `TaskSpec`, the engine and read-model
+  signatures, a fake sandbox, a fake read model, and the `devteam` command as an `argparse`
+  skeleton with one stub per v0.1 subcommand. 90 unit tests.
+- B-01, the CI pipeline (#47, in review): one GitHub Actions job runs `uv sync --locked`, `ruff
+  check`, `ruff format --check`, `lint-imports` and `pytest` on every push and pull request. A
+  unit test compares the frozen task lists with `splits/SHA256SUMS` once they exist.
+
+**Experiments and results:** none yet. No model call has been made.
+
+**Design changes:**
+- Points that the plan's section 4 left open are decided in #44: `TaskSpec` has a specification,
+  an optional signature, visible examples and held-back checks, the last two as plain text; a
+  test result's message is cut to 2,000 characters by the type itself; sandbox limits of zero
+  or less are rejected; a run's start time must carry a time zone; `input_tokens` includes
+  tokens read from a provider cache, so the budget ledger counts input plus output.
+- Every v0.1 subcommand is registered now as a stub that names its backlog item, so each owner
+  fills in one function and `cli.py` causes few merge conflicts.
+- The hash record for the frozen lists is a file, `splits/SHA256SUMS`, written together with the
+  lists in B-09. The hashes also go into this log, as B-09 already says.
+- The commit rule in `AGENTS.md` is being changed in #46.
+
+**Obstacles and fixes:**
+- `ruff format --check` failed on `main`, because ruff also formats the Python snippets inside
+  Markdown files. Fixed in #45. It was merged without a second review, because it blocked the
+  first CI run and contains formatter output only.
+- GitHub offers branch protection for a private repository only on a paid plan, so the B-01
+  criterion "a failing check blocks merging into `main`" is not met. The check result is shown
+  on every pull request and we merge only on green by agreement. Issue #1 stays open until this
+  is settled.
+- pytest tried to collect the contract types `TestCase` and `TestResult` as test classes. They
+  now carry `__test__ = False`.
+- The `astral-sh/setup-uv` action publishes no moving major tag, so CI pins the full version.
+- B-03, B-10 and B-11 wait for #44; B-03 is started on top of its branch.
+
+**Links:** commits `a06c795` (implementation plan), `991be0e` (pull request template), `198e9b0`
+(backlog issue links), `d64106f` (plan snippets). Pull requests #43 and #45 (merged), #44, #46 and
+#47 (open). Issues #42 (step 0), #1 (B-01), #9 (note on the hash record).
+
+**Next:**
+- Review and merge #44, #46 and #47.
+- Ivan: B-03 settings, B-10 domain types and engine, B-11 event log and artifact store.
+- Artur: B-06 sandbox image and Docker runner, built against the contract in #44.
+- Wai Yan: B-02 repository housekeeping, B-04 data download.
+
 ## 2026-11-29: First commits and decisions on open points
 
 **Members:** Ivan Logutov.
