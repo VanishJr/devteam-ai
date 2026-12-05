@@ -72,7 +72,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-03 · Typed settings · P0
 
-**Owner:** unassigned · **Issue:** #3 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Ivan · **Issue:** #3 · **PR:** #50 · **Closed:** – · **Done by:** Ivan (settings, drift test for `.env.example`)
 
 **Why:** one place for models, budgets, limits and paths. Almost every other item reads them.
 
