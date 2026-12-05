@@ -246,7 +246,7 @@ held-out.
 
 ### B-11 · Event log and artifact store · P0
 
-**Owner:** unassigned · **Issue:** #11 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Ivan · **Issue:** #11 · **PR:** #51 · **Closed:** – · **Done by:** Ivan (schema and migration, event log, artifact store)
 
 **Why:** an unchangeable record is a core requirement and everything else writes to it.
 
