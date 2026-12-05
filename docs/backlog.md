@@ -262,7 +262,7 @@ held-out.
 
 ### B-12 · LLM gateway and scripted LLM · P0
 
-**Owner:** unassigned · **Issue:** #12 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Ivan · **Issue:** #12 · **PR:** #53 · **Closed:** – · **Done by:** Ivan (scripted LLM and session format, gateway with retries, provider SDK contract)
 
 **Why:** every model call must go through one point that can count and log.
 
