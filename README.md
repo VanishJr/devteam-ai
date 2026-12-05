@@ -50,6 +50,10 @@ uv run ruff format --check .
 uv run lint-imports
 ```
 
+CI runs the same checks on every push and pull request
+([.github/workflows/ci.yml](.github/workflows/ci.yml)), including the tests marked `docker`. Tests
+marked `live` call a paid provider and never run in CI.
+
 Copy `.env.example` to `.env` and add an API key once the LLM gateway exists. Instructions for
 running the application and the evaluation are added with the first release (v0.1).
 
