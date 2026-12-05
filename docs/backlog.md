@@ -36,7 +36,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-01 · CI pipeline · P0
 
-**Owner:** unassigned · **Issue:** #1 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Ivan · **Issue:** #1 · **PR:** #47 · **Closed:** – · **Done by:** Ivan (workflow, hash check for `splits/`)
 
 **Why:** every push must run the tests and the hidden-data import contracts.
 

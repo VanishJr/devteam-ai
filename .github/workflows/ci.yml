@@ -1,0 +1,60 @@
+# Runs the checks of docs/implementation-plan.md, section 6, on every push and pull request.
+#
+# - Tests marked `docker` run here: the runner has Docker, and the `docker info` step fails the
+#   job if it ever does not, so those tests cannot skip themselves unnoticed.
+# - Tests marked `live` never run here: pytest excludes them by default (`-m "not live"` in
+#   pyproject.toml) and this workflow has no provider key.
+# - The frozen task lists in splits/ are checked by tests/unit/test_frozen_lists.py.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the run of the older one.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # Every `uv run` below fails if uv.lock does not match pyproject.toml.
+      UV_LOCKED: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        # setup-uv publishes no moving major tag, so the full version is pinned.
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.12.19"
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      # Each check below runs even if an earlier one failed, so one run reports every
+      # problem. The job still fails if any step fails.
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Format
+        if: success() || failure()
+        run: uv run ruff format --check .
+
+      - name: Import contracts
+        if: success() || failure()
+        run: uv run lint-imports
+
+      - name: Docker is available for the tests marked docker
+        if: success() || failure()
+        run: docker info --format 'Docker {{.ServerVersion}}'
+
+      - name: Tests
+        if: success() || failure()
+        run: uv run pytest
