@@ -41,6 +41,9 @@ select = ["E", "F", "I", "B", "UP", "S102", "S307", "D100", "D104"]
 # Rule 1 in AGENTS.md. Run-time code is everything that can put text into a prompt.
 [tool.importlinter]
 root_package = "devteam"
+# Needed by the provider SDK contract at the end: without it import-linter does not see
+# imports of packages outside devteam. The two contracts about hidden data are unaffected.
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Run-time code never imports hidden-test code"
@@ -72,6 +75,23 @@ forbidden_modules = [
     "devteam.evaluation.metrics",
     "devteam.evaluation.report",
 ]
+
+# Rule 4 in AGENTS.md. No module of devteam imports a provider SDK, except the modules
+# inside devteam.llm, which the ignored imports let through. Its `__init__.py` is not one
+# of them, so importing the package never loads an SDK. import-linter can forbid an
+# external package only as a whole, so `google` stands for the Gemini SDK (`google.genai`).
+# An adapter that is not written yet has no import to ignore, hence "none".
+# A new provider adds its SDK to both lists.
+[[tool.importlinter.contracts]]
+name = "Only devteam.llm imports a provider SDK"
+type = "forbidden"
+source_modules = ["devteam"]
+forbidden_modules = ["anthropic", "google", "openai"]
+ignore_imports = [
+    "devteam.llm.** -> anthropic",
+    "devteam.llm.** -> google",
+]
+unmatched_ignore_imports_alerting = "none"
 
 [dependency-groups]
 dev = [
