@@ -9,6 +9,7 @@ The sandbox knows nothing about MBPP: rules about hidden tests stay in `devteam.
 Requirements (docs/requirements.md): F5, N1, N2.
 """
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -21,8 +22,8 @@ class SandboxLimits:
     """Resource limits of one execution.
 
     The defaults match `.env.example`. B-03 later builds the limits from the settings;
-    scoring passes its own `timeout_s`. Every limit must be greater than zero, because
-    Docker reads a zero or negative value as "no limit".
+    scoring passes its own `timeout_s`. Every limit must be a finite number greater than
+    zero, because Docker reads a zero or negative value as "no limit".
     """
 
     timeout_s: float = 10  # wall clock for the whole execution
@@ -33,10 +34,12 @@ class SandboxLimits:
     output_mb: int = 1
 
     def __post_init__(self) -> None:
-        """Reject a limit that is zero or negative."""
+        """Reject a limit that is zero, negative, infinite or not a number."""
         for name, value in vars(self).items():
-            if value <= 0:
-                raise ValueError(f"sandbox limit {name} must be greater than 0, got {value}")
+            if not 0 < value < math.inf:
+                raise ValueError(
+                    f"sandbox limit {name} must be a finite number greater than 0, got {value}"
+                )
 
 
 class Sandbox(Protocol):

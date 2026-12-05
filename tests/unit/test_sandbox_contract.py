@@ -45,10 +45,15 @@ def test_sandbox_limits_are_immutable() -> None:
         {"pids": -1},
         {"scratch_mb": 0},
         {"output_mb": -1},
+        {"timeout_s": float("inf")},
+        {"timeout_s": float("nan")},
+        {"cpus": float("inf")},
     ],
 )
-def test_sandbox_limits_reject_zero_and_negative_values(limit: dict[str, float]) -> None:
-    with pytest.raises(ValueError, match="must be greater than 0"):
+def test_sandbox_limits_reject_values_that_would_switch_a_limit_off(
+    limit: dict[str, float],
+) -> None:
+    with pytest.raises(ValueError, match="finite number greater than 0"):
         SandboxLimits(**limit)
 
 
