@@ -45,6 +45,10 @@ root_package = "devteam"
 # imports of packages outside devteam. The two contracts about hidden data are unaffected.
 include_external_packages = true
 
+# import-linter follows import chains, but only from the modules listed here. A run-time
+# module is listed even if a listed module imports it today, so that it stays covered when
+# nothing imports it. devteam.cli is not listed: its scoring subcommands import scoring
+# inside their function bodies (implementation plan, section 4.7).
 [[tool.importlinter.contracts]]
 name = "Run-time code never imports hidden-test code"
 type = "forbidden"
@@ -54,6 +58,12 @@ source_modules = [
     "devteam.llm",
     "devteam.web",
     "devteam.evaluation.runner",
+    "devteam.sandbox",
+    "devteam.storage",
+    "devteam.domain",
+    "devteam.config",
+    "devteam.export",
+    "devteam.benchmark.public",
 ]
 forbidden_modules = [
     "devteam.scoring",
@@ -62,14 +72,23 @@ forbidden_modules = [
     "devteam.benchmark.freeze",
 ]
 
+# The same run-time modules as the first contract (protocol, section 9). The dashboard shows
+# the evaluation report by reading the generated report file, not by importing these modules.
 [[tool.importlinter.contracts]]
-name = "Agents and sweeps never read scores"
+name = "Run-time code never reads scores"
 type = "forbidden"
 source_modules = [
     "devteam.agents",
     "devteam.orchestrator",
     "devteam.llm",
+    "devteam.web",
     "devteam.evaluation.runner",
+    "devteam.sandbox",
+    "devteam.storage",
+    "devteam.domain",
+    "devteam.config",
+    "devteam.export",
+    "devteam.benchmark.public",
 ]
 forbidden_modules = [
     "devteam.evaluation.metrics",
