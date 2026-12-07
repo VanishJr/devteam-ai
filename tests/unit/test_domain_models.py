@@ -17,13 +17,25 @@ from devteam.domain.models import (
     MAX_PARAMETERS,
     MAX_SPECIFICATION_CHARS,
     MAX_VISIBLE_EXAMPLES,
+    AcceptanceDecision,
+    ChangeRequest,
+    CodeRevision,
     ExecutionReport,
+    FailedTest,
     FunctionSignature,
+    Plan,
     PublicTask,
     TaskSpec,
+    TaskView,
     TestCase,
+    TestDispute,
     TestResult,
+    TestSuite,
 )
+
+# The handoffs a model writes; their JSON schema is the output schema of the call.
+MODEL_WRITTEN = (Plan, CodeRevision, TestSuite, ChangeRequest, TestDispute)
+HANDOFFS = (*MODEL_WRITTEN, ExecutionReport, AcceptanceDecision)
 
 
 def passing_result(test_id: str = "t1") -> TestResult:
@@ -307,3 +319,158 @@ def test_task_spec_keeps_the_indentation_of_a_check() -> None:
     check = "for a in range(3):\n    assert add(a, 0) == a\n"
 
     assert TaskSpec(specification="Add.", held_back_checks=[check]).held_back_checks == [check]
+
+
+# --- the task as agents receive it ---
+
+
+def test_task_view_has_no_field_for_held_back_checks() -> None:
+    assert set(TaskView.model_fields) == {"text", "signature", "visible_examples"}
+
+    with pytest.raises(ValidationError):
+        TaskView(text="Add.", signature=None, held_back_checks=["assert add(1, 1) == 2"])
+
+
+def test_task_view_of_a_user_task_leaves_out_the_held_back_checks() -> None:
+    spec = TaskSpec(
+        specification="Return the sum of two numbers.",
+        signature=FunctionSignature(name="add", parameters=["a", "b"]),
+        visible_examples=["add(1, 2) == 3"],
+        held_back_checks=["assert add(-7, 7) == 0"],
+    )
+
+    view = TaskView.from_spec(spec)
+
+    assert view.text == spec.specification
+    assert view.signature == spec.signature
+    assert view.visible_examples == ["add(1, 2) == 3"]
+    assert "add(-7, 7)" not in view.model_dump_json()
+
+
+def test_task_view_of_a_benchmark_task_has_no_task_id() -> None:
+    signature = FunctionSignature(name="add", parameters=["a", "b"])
+    task = PublicTask(task_id=917, text="Add two numbers.", signature=signature)
+
+    view = TaskView.from_public_task(task)
+
+    assert view == TaskView(text="Add two numbers.", signature=signature)
+    assert "917" not in view.model_dump_json()
+
+
+# --- handoffs between roles ---
+
+
+def test_handoffs_accept_valid_content() -> None:
+    plan = Plan(steps=["Add a and b."], acceptance_criteria=["add(1, 2) returns 3"])
+    revision = CodeRevision(code="def add(a, b):\n    return a + b\n")
+    suite = TestSuite(tests=[TestCase(test_id="t1", source="assert add(1, 2) == 3")])
+    change = ChangeRequest(
+        failed_tests=[FailedTest(test_id="t1", expected="3", actual="-1")],
+        what_to_change="Add the numbers instead of subtracting them.",
+    )
+    dispute = TestDispute(test_id="t1", reason="The task says nothing about negative numbers.")
+    decision = AcceptanceDecision(approved=True, revision=2, reason="All checks pass.")
+
+    assert plan.acceptance_criteria == ["add(1, 2) returns 3"]
+    assert revision.code.startswith("def add")
+    assert [test.test_id for test in suite.tests] == ["t1"]
+    assert change.failed_tests[0].actual == "-1"
+    assert dispute.test_id == "t1"
+    assert decision.approved is True
+
+
+@pytest.mark.parametrize("handoff", HANDOFFS, ids=lambda t: t.__name__)
+def test_handoffs_are_immutable_and_reject_unknown_fields(handoff: type) -> None:
+    assert handoff.model_config["frozen"] is True
+    assert handoff.model_config["extra"] == "forbid"
+
+
+@pytest.mark.parametrize("handoff", MODEL_WRITTEN, ids=lambda t: t.__name__)
+def test_model_written_handoffs_have_no_dict_field(handoff: type) -> None:
+    def objects(node: object) -> list[dict]:
+        if isinstance(node, list):
+            return [found for item in node for found in objects(item)]
+        if not isinstance(node, dict):
+            return []
+        own = [node] if node.get("type") == "object" else []
+        return own + [found for value in node.values() for found in objects(value)]
+
+    for schema in objects(handoff.model_json_schema()):
+        assert schema.get("properties"), f"an object without fields in {handoff.__name__}"
+        assert schema.get("additionalProperties") is False
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"steps": [], "acceptance_criteria": ["returns 3"]},
+        {"steps": ["Add."], "acceptance_criteria": []},
+        {"steps": [" "], "acceptance_criteria": ["returns 3"]},
+        {"steps": ["Add."], "acceptance_criteria": ["\n"]},
+        {"steps": ["Add."]},
+    ],
+)
+def test_plan_rejects_a_missing_or_blank_part(content: dict) -> None:
+    with pytest.raises(ValidationError):
+        Plan(**content)
+
+
+def test_code_revision_rejects_blank_code_and_keeps_code_unchanged() -> None:
+    code = "\n\ndef add(a, b):\n    return a + b\n"
+
+    assert CodeRevision(code=code).code == code
+    with pytest.raises(ValidationError):
+        CodeRevision(code=" \n\t")
+
+
+def test_test_suite_rejects_no_tests_and_two_tests_with_one_id() -> None:
+    test = TestCase(test_id="t1", source="assert add(1, 2) == 3")
+
+    with pytest.raises(ValidationError):
+        TestSuite(tests=[])
+    with pytest.raises(ValidationError):
+        TestSuite(tests=[test, test])
+
+
+@pytest.mark.parametrize("source", ["", " \n\t"])
+def test_test_suite_rejects_a_test_that_checks_nothing(source: str) -> None:
+    with pytest.raises(ValidationError):
+        TestSuite(tests=[TestCase(test_id="t1", source=source)])
+
+
+def test_change_request_may_list_no_test_when_the_code_did_not_load() -> None:
+    change = ChangeRequest(failed_tests=[], what_to_change="Fix the syntax error in line 2.")
+
+    assert change.failed_tests == []
+
+
+def test_change_request_rejects_a_blank_instruction_and_a_test_listed_twice() -> None:
+    failure = FailedTest(test_id="t1", expected="3", actual="-1")
+
+    with pytest.raises(ValidationError):
+        ChangeRequest(failed_tests=[failure], what_to_change="  ")
+    with pytest.raises(ValidationError):
+        ChangeRequest(failed_tests=[failure, failure], what_to_change="Add, do not subtract.")
+    with pytest.raises(ValidationError):
+        FailedTest(test_id="", expected="3", actual="-1")
+
+
+@pytest.mark.parametrize(("test_id", "reason"), [("", "Contradicts the task."), ("t1", " ")])
+def test_test_dispute_needs_a_test_id_and_a_reason(test_id: str, reason: str) -> None:
+    with pytest.raises(ValidationError):
+        TestDispute(test_id=test_id, reason=reason)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"approved": "yes", "revision": 1, "reason": "Looks right."},
+        {"approved": 1, "revision": 1, "reason": "Looks right."},
+        {"approved": True, "revision": "1", "reason": "Looks right."},
+        {"approved": True, "revision": 0, "reason": "Looks right."},
+        {"approved": True, "revision": 1, "reason": ""},
+    ],
+)
+def test_acceptance_decision_rejects_loose_values_and_a_missing_reason(content: dict) -> None:
+    with pytest.raises(ValidationError):
+        AcceptanceDecision(**content)
