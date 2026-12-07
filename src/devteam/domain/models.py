@@ -1,15 +1,21 @@
 """Validated handoffs between roles, and the result types of an execution.
 
-Defined here now (docs/implementation-plan.md, section 4): the execution types TestCase,
-TestResult and ExecutionReport, the public task types FunctionSignature and PublicTask,
-and TaskSpec, which validates user input for both the dashboard and the CLI.
-
-Arriving with backlog item B-10: Plan (steps and acceptance criteria), CodeRevision,
-TestSuite, ChangeRequest, TestDispute, AcceptanceDecision, and the view of a task that
-agents receive, which has no field for a user's held-back acceptance checks.
+- Execution (docs/implementation-plan.md, section 4.1): TestCase, TestResult and
+  ExecutionReport.
+- Task: FunctionSignature and PublicTask (section 4.3); TaskSpec, which validates user
+  input for both the dashboard and the CLI; and TaskView, the task as agents receive it,
+  with no field for a user's held-back acceptance checks.
+- Handoffs between roles (proposal section 7): Plan, CodeRevision, TestSuite,
+  ChangeRequest and TestDispute, which a model writes, and AcceptanceDecision, which a
+  human writes.
 
 Every type is immutable and rejects unknown fields. Roles exchange these objects, never
 free text.
+
+A type that a model writes is also the JSON schema of that call's output. Such a type has
+no dict field: a provider SDK asks for a dict as an empty object, so lists of small
+models are used instead. The adapter may drop constraints such as `minLength` from the
+schema it sends, so the checks here are the ones that count.
 
 Requirements (docs/requirements.md): F1, F2, F7, F9.
 """
@@ -22,6 +28,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StrictInt,
     StringConstraints,
     field_validator,
@@ -211,3 +218,110 @@ class TaskSpec(FrozenModel):
     held_back_checks: list[Annotated[NonBlank, Field(max_length=MAX_CHECK_CHARS)]] = Field(
         default_factory=list, max_length=MAX_HELD_BACK_CHECKS
     )
+
+
+class TaskView(FrozenModel):
+    """The task as agents receive it.
+
+    It has no field for held-back acceptance checks and rejects unknown fields, so the
+    checks cannot reach a prompt through it. It has no task ID either: the number of an
+    MBPP task stays out of the prompt.
+    """
+
+    text: str = Field(min_length=1)
+    signature: FunctionSignature | None
+    visible_examples: list[str] = Field(default_factory=list)
+
+    @classmethod
+    def from_spec(cls, spec: TaskSpec) -> Self:
+        """Return what agents may see of a user's task: everything but the held-back checks."""
+        return cls(
+            text=spec.specification,
+            signature=spec.signature,
+            visible_examples=list(spec.visible_examples),
+        )
+
+    @classmethod
+    def from_public_task(cls, task: PublicTask) -> Self:
+        """Return what agents may see of a benchmark task: its text and signature."""
+        return cls(text=task.text, signature=task.signature)
+
+
+class Plan(FrozenModel):
+    """The planner's handoff. The coder gets both parts, the tester only the criteria."""
+
+    steps: list[NonBlank] = Field(min_length=1)  # how to implement the function
+    acceptance_criteria: list[NonBlank] = Field(min_length=1)  # what a correct result does
+
+
+class CodeRevision(FrozenModel):
+    """The code author's handoff: the complete code of one revision.
+
+    The revision number is not part of it: the engine counts revisions, and the event
+    that records the revision carries the number.
+    """
+
+    code: NonBlank
+
+
+class TestSuite(FrozenModel):
+    """The test author's handoff: the tests that run against every revision."""
+
+    __test__ = False  # see TestCase
+
+    tests: list[TestCase] = Field(min_length=1)
+
+    @field_validator("tests")
+    @classmethod
+    def real_tests_with_unique_ids(cls, tests: list[TestCase]) -> list[TestCase]:
+        """Reject an empty test, and two tests with one id: results refer to tests by id."""
+        ids = [test.test_id for test in tests]
+        if len(set(ids)) != len(ids):
+            raise ValueError("two tests have the same test_id")
+        if any(not test.source.strip() for test in tests):
+            raise ValueError("a test without source checks nothing and always passes")
+        return tests
+
+
+class FailedTest(FrozenModel):
+    """One failing test in a change request."""
+
+    test_id: str = Field(min_length=1)
+    expected: str  # what the test expected, in words or as a value
+    actual: str  # what the revision did instead
+
+
+class ChangeRequest(FrozenModel):
+    """The test author's handoff after a failed execution: what the coder must change.
+
+    `failed_tests` may be empty when the code did not load at all.
+    """
+
+    failed_tests: list[FailedTest]
+    what_to_change: NonBlank
+
+    @field_validator("failed_tests")
+    @classmethod
+    def each_test_once(cls, failed_tests: list[FailedTest]) -> list[FailedTest]:
+        """Reject a change request that lists the same test twice."""
+        ids = [failure.test_id for failure in failed_tests]
+        if len(set(ids)) != len(ids):
+            raise ValueError("a test is listed twice")
+        return failed_tests
+
+
+class TestDispute(FrozenModel):
+    """The code author's claim that one test contradicts the task."""
+
+    __test__ = False  # see TestCase
+
+    test_id: str = Field(min_length=1)
+    reason: NonBlank
+
+
+class AcceptanceDecision(FrozenModel):
+    """A human's decision on a run that is ready for review, with the reason (F9)."""
+
+    approved: StrictBool  # False: the human requests changes
+    revision: StrictInt = Field(ge=1)  # the revision the decision is about
+    reason: NonBlank
