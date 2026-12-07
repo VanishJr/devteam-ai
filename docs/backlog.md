@@ -322,7 +322,7 @@ held-out.
 
 ### B-15 · LLM call log · P0
 
-**Owner:** unassigned · **Issue:** #15 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Ivan · **Issue:** #15 · **PR:** #58 · **Closed:** – · **Done by:** Ivan (call log table, call log, reuse and logging in the gateway)
 
 **Why:** provenance, resuming without paying twice, and input for the leak audit.
 
