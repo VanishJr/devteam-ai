@@ -7,13 +7,17 @@ commits them together with `splits/SHA256SUMS`, written by:
 
 This test runs with every `uv run pytest`, locally and in CI. Before the freeze there are
 no lists and no record, and it passes. Afterwards it fails if a list changed, if a list or
-the record is missing, or if the record names another file.
+the record is missing, if the record names another file or a list twice, or if a line of
+the record is not a hash and a file name. Blank lines in the record are skipped.
 
 The test reads the list files only to hash them. It never looks at a task.
 """
 
 import hashlib
+import re
 from pathlib import Path
+
+import pytest
 
 SPLITS = Path(__file__).resolve().parents[2] / "splits"
 LIST_NAMES = ("heldout_100.txt", "dev.txt", "extension.txt")
@@ -29,12 +33,22 @@ def frozen_list_problems(folder: Path) -> list[str]:
     if not record.exists():
         return [f"{', '.join(present)} exist but {RECORD_NAME} is missing"]
 
+    problems = []
     recorded = {}
-    for line in record.read_text().splitlines():
-        digest, name = line.split()
-        recorded[name.lstrip("*")] = digest
+    for number, line in enumerate(record.read_text().splitlines(), start=1):
+        fields = line.split()
+        if not fields:
+            continue  # a blank line
+        if len(fields) != 2 or not re.fullmatch("[0-9a-f]{64}", fields[0]):
+            problems.append(f"{RECORD_NAME} line {number} is not a hash and a file name")
+            continue
+        digest, name = fields[0], fields[1].lstrip("*")
+        if name in recorded:
+            problems.append(f"{RECORD_NAME} line {number} names {name} again")
+            continue
+        recorded[name] = digest
 
-    problems = [
+    problems += [
         f"{RECORD_NAME} names {name}, which is not a task list"
         for name in recorded
         if name not in LIST_NAMES
@@ -114,4 +128,48 @@ def test_a_record_that_names_another_file_is_reported(tmp_path: Path) -> None:
 
     assert frozen_list_problems(tmp_path) == [
         "SHA256SUMS names notes.txt, which is not a task list"
+    ]
+
+
+def test_a_list_named_twice_in_the_record_is_reported(tmp_path: Path) -> None:
+    write_frozen_lists(tmp_path)
+    with (tmp_path / "heldout_100.txt").open("a") as held_out:
+        held_out.write("999\n")
+    new_hash = hashlib.sha256((tmp_path / "heldout_100.txt").read_bytes()).hexdigest()
+    with (tmp_path / RECORD_NAME).open("a") as record:
+        record.write(f"{new_hash}  heldout_100.txt\n")
+
+    assert frozen_list_problems(tmp_path) == [
+        "SHA256SUMS line 4 names heldout_100.txt again",
+        "heldout_100.txt does not match its recorded hash",
+    ]
+
+
+def test_a_blank_line_in_the_record_is_skipped(tmp_path: Path) -> None:
+    write_frozen_lists(tmp_path)
+    record = tmp_path / RECORD_NAME
+    first, second, third = record.read_text().splitlines(keepends=True)
+    record.write_text(f"{first}\n{second}   \n{third}\n")
+
+    assert frozen_list_problems(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "0" * 64,
+        f"{'0' * 64}  extension.txt  notes.txt",
+        "not-a-hash  extension.txt",
+    ],
+    ids=["hash without a name", "three fields", "not a hash"],
+)
+def test_a_line_that_is_not_a_hash_and_a_name_is_reported(tmp_path: Path, line: str) -> None:
+    write_frozen_lists(tmp_path)
+    record = tmp_path / RECORD_NAME
+    first, second, _ = record.read_text().splitlines(keepends=True)
+    record.write_text(f"{first}{second}{line}\n")
+
+    assert frozen_list_problems(tmp_path) == [
+        "SHA256SUMS line 3 is not a hash and a file name",
+        "extension.txt has no recorded hash",
     ]

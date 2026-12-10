@@ -80,10 +80,13 @@ added here as they land.
 1. **Hidden tests stay hidden.** No prompt ever contains MBPP tests, MBPP+ tests, reference
    solutions or a user's held-back acceptance checks. Only `devteam.scoring`,
    `devteam.benchmark.fetch` and `devteam.benchmark.split` touch hidden data. Run-time code
-   (`agents`, `orchestrator`, `llm`, `web`, `evaluation.runner`) must not import them, and agents
-   and sweeps must not read scores. `uv run lint-imports` checks both. As an assistant, do not
-   read or copy anything from `data/raw/` or `data/hidden/` into prompts, fixtures, tests, docs or
-   chat, and do not tune prompts on tasks in `splits/heldout_100.txt` or `splits/extension.txt`.
+   (`agents`, `orchestrator`, `llm`, `web`, `evaluation.runner`, `sandbox`, `storage`, `domain`,
+   `config`, `export`, `benchmark.public`) must not import them or `devteam.benchmark.freeze`,
+   and must not read scores, that is, import `evaluation.metrics` or `evaluation.report`.
+   `uv run lint-imports` checks both; the module list is in `pyproject.toml`. As an assistant, do
+   not read or copy anything from `data/raw/` or `data/hidden/` into prompts, fixtures, tests,
+   docs or chat, and do not tune prompts on tasks in `splits/heldout_100.txt` or
+   `splits/extension.txt`.
 2. **No secrets in git.** Keys live in `.env`, which is gitignored. Only `.env.example` is
    committed. `docs/course/`, `data/` and `var/` are never committed.
 3. **Generated code runs only in the sandbox.** Never `exec`, `eval` or otherwise run

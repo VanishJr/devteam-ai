@@ -278,7 +278,7 @@ held-out.
 
 ### B-13 · Claude adapter · P0
 
-**Owner:** unassigned · **Issue:** #13 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Ivan · **Issue:** #13 · **PR:** #56 · **Closed:** – · **Done by:** Ivan (Claude adapter, input-token count for the budget, call parameters for the call log)
 
 **Why:** official runs use Claude.
 
