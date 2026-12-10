@@ -18,8 +18,10 @@ import pytest
 
 from devteam.config import Settings, SettingsError
 from devteam.llm.anthropic_adapter import AnthropicAdapter
+from devteam.llm.call_log import CallLog, RunKey, read_calls
 from devteam.llm.client import LLMClient, LLMRequest, RequestPart, TokenUsage
 from devteam.llm.gateway import Gateway, ProviderError, TransientProviderError
+from devteam.storage import db
 
 KEY = "test-key-not-real"
 MODEL = "claude-haiku-5-5"
@@ -29,6 +31,23 @@ SCHEMA = {
     "required": ["code"],
     "additionalProperties": False,
 }
+
+
+RUN = RunKey(sweep_id="sweep-1", task_id="11", variant="single-oneshot", repetition=1)
+
+
+@pytest.fixture
+def conn():
+    """A migrated database in memory for the call log of a gateway."""
+    connection = db.connect(":memory:")
+    db.migrate(connection)
+    yield connection
+    connection.close()
+
+
+def logged_gateway(adapter: AnthropicAdapter, conn, **options: Any) -> Gateway:
+    """A gateway in front of `adapter` whose call log stores the adapter's parameters."""
+    return Gateway(adapter, CallLog(conn, RUN, adapter.call_parameters), **options)
 
 
 def request(**changes: object) -> LLMRequest:
@@ -466,35 +485,39 @@ def test_a_prompt_that_cannot_be_encoded_is_a_provider_error() -> None:
     assert not isinstance(raised.value, TransientProviderError)
 
 
-def test_the_gateway_retries_a_transient_error_of_the_adapter_with_backoff() -> None:
+def test_the_gateway_retries_a_transient_error_of_the_adapter_with_backoff(conn) -> None:
     api = FakeApi(
         api_error(529, "overloaded_error", "Overloaded"),
         api_error(429, "rate_limit_error", "slow down"),
         message(),
     )
     pauses: list[float] = []
-    gateway = Gateway(api.adapter(), sleep=pauses.append)
+    adapter = api.adapter()
+    gateway = logged_gateway(adapter, conn, sleep=pauses.append)
 
     response = gateway.complete(request(), 800)
 
     assert response.text == "def add(a, b): return a + b"
     assert len(api.requests) == 3  # every attempt is one call the gateway can log
     assert pauses == [2.0, 4.0]
+    calls = read_calls(conn, RUN.sweep_id)
+    assert [c.outcome for c in calls] == ["transient_error", "transient_error", "response"]
+    assert all(c.parameters == adapter.call_parameters for c in calls)
 
 
-def test_the_gateway_does_not_repeat_a_request_the_provider_rejected() -> None:
+def test_the_gateway_does_not_repeat_a_request_the_provider_rejected(conn) -> None:
     api = FakeApi(api_error(400, "invalid_request_error", "prompt is too long"))
     pauses: list[float] = []
 
     with pytest.raises(ProviderError, match="prompt is too long"):
-        Gateway(api.adapter(), sleep=pauses.append).complete(request(), 800)
+        logged_gateway(api.adapter(), conn, sleep=pauses.append).complete(request(), 800)
     assert (len(api.requests), pauses) == (1, [])
 
 
 # --- refusal and cut-off response --------------------------------------------------------
 
 
-def test_a_refusal_is_a_response_with_stop_refusal_not_an_error() -> None:
+def test_a_refusal_is_a_response_with_stop_refusal_not_an_error(conn) -> None:
     refusal = message(
         content=[],
         stop_reason="refusal",
@@ -502,14 +525,14 @@ def test_a_refusal_is_a_response_with_stop_refusal_not_an_error() -> None:
         usage={"input_tokens": 50, "output_tokens": 3},
     )
     api = FakeApi(refusal)
-    response = Gateway(api.adapter(), sleep=lambda _: None).complete(request(), 800)
+    response = logged_gateway(api.adapter(), conn, sleep=lambda _: None).complete(request(), 800)
 
     assert (response.stop, response.text) == ("refusal", "")
     assert response.usage == TokenUsage(input_tokens=50, output_tokens=3)
     assert len(api.requests) == 1  # not repeated
 
 
-def test_a_cut_off_response_is_a_response_with_stop_max_tokens_and_its_usage() -> None:
+def test_a_cut_off_response_is_a_response_with_stop_max_tokens_and_its_usage(conn) -> None:
     cut_off = message(
         content=[
             {"type": "thinking", "thinking": "", "signature": "sig"},
@@ -519,7 +542,7 @@ def test_a_cut_off_response_is_a_response_with_stop_max_tokens_and_its_usage() -
         usage={"input_tokens": 50, "output_tokens": 800},
     )
     api = FakeApi(cut_off)
-    response = Gateway(api.adapter(), sleep=lambda _: None).complete(request(), 800)
+    response = logged_gateway(api.adapter(), conn, sleep=lambda _: None).complete(request(), 800)
 
     assert (response.stop, response.text) == ("max_tokens", "def add(a,")
     assert response.usage == TokenUsage(input_tokens=50, output_tokens=800)
