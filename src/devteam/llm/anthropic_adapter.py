@@ -27,7 +27,9 @@ Why the model stopped, as the provider names it, becomes `stop`:
     refusal                                     -> "refusal"
 
 A refusal and a cut-off response are responses, not errors. Any other reason (a tool
-call, a paused turn) cannot follow a request without tools and is a `ProviderError`.
+call, a paused turn) cannot follow a request without tools. The response was billed all
+the same, so it becomes a `BilledResponseError`: a `ProviderError` that carries the usage,
+which the gateway adds to the run's ledger.
 
 Errors of the SDK become the two types of `devteam.llm.gateway`. A rate limit, a server
 error, a failed connection and a timeout are a `TransientProviderError`, which the gateway
@@ -38,10 +40,10 @@ Benchmark mode (docs/protocol.md, section 4): one model, one effort level, no pr
 caching, no fallback model. The SDK's own retries are off, because the gateway retries
 and logs every attempt.
 
-Two things here are not part of `LLMClient`, and both wait for their user:
+Two things here are not part of `LLMClient`:
 
 - `count_input_tokens` asks the provider how many input tokens a request has. The budget
-  check (B-14) needs the number before the call.
+  check of the gateway needs the number before the call.
 - `call_parameters` is what every call is made with. The call log (B-15) stores it.
 
 Requirements (docs/requirements.md): N5, N6.
@@ -55,7 +57,7 @@ import anthropic
 
 from devteam.config import Settings, SettingsError
 from devteam.llm.client import LLMRequest, LLMResponse, TokenUsage
-from devteam.llm.gateway import ProviderError, TransientProviderError
+from devteam.llm.gateway import BilledResponseError, ProviderError, TransientProviderError
 
 if TYPE_CHECKING:
     import httpx2  # the HTTP library of the SDK; needed here only to name a type
@@ -191,23 +193,25 @@ class AnthropicAdapter:
         if not isinstance(message, anthropic.types.Message) or message.usage is None:
             raise ProviderError("the Claude API answered with something that is not a message")
         usage = message.usage
-        stop = STOP_BY_REASON.get(message.stop_reason)
-        if stop is None:
-            raise ProviderError(
-                f"Claude stopped for a reason the adapter does not expect: "
-                f"{message.stop_reason!r}. The response of {message.model} used "
-                f"{usage.input_tokens} input and {usage.output_tokens} output tokens."
-            )
         cache_read = usage.cache_read_input_tokens or 0
         cache_written = usage.cache_creation_input_tokens or 0
+        tokens = TokenUsage(
+            input_tokens=usage.input_tokens + cache_read + cache_written,
+            output_tokens=usage.output_tokens,
+            cached_input_tokens=cache_read,
+        )
+        stop = STOP_BY_REASON.get(message.stop_reason)
+        if stop is None:
+            raise BilledResponseError(
+                f"Claude stopped for a reason the adapter does not expect: "
+                f"{message.stop_reason!r}. The response of {message.model} used "
+                f"{tokens.input_tokens} input and {tokens.output_tokens} output tokens.",
+                usage=tokens,
+            )
         return LLMResponse(
             # Thinking blocks are skipped: their text is empty unless it is asked for.
             text="".join(block.text for block in message.content if block.type == "text"),
-            usage=TokenUsage(
-                input_tokens=usage.input_tokens + cache_read + cache_written,
-                output_tokens=usage.output_tokens,
-                cached_input_tokens=cache_read,
-            ),
+            usage=tokens,
             model_id=message.model,
             stop=stop,
         )

@@ -14,6 +14,10 @@ How the gateway uses the log:
 - Every attempt is one row: a response, a transient error or a fatal error. The row is
   written when the client has returned or raised. Any other exception of the client is
   written as a fatal error too: it may come from a bug after a call that was paid for.
+- A failed attempt has no usage, except when the provider billed a response that the
+  adapter could not use (`BilledResponseError` of the gateway). The budget ledger counts
+  such an attempt, and `billed_usage` returns it with the responses of its step, so the
+  ledger of a resumed run includes it.
 - Reuse: if a step already has a response in the log, the gateway returns it and calls
   nobody. A stored response is reused only for the same sweep, task, variant, repetition
   and step number, so two repetitions with identical prompts still make two provider
@@ -115,6 +119,7 @@ class LoggedCall:
     parameters: dict[str, Any]
     outcome: Outcome
     response: LLMResponse | None  # None for a failed attempt
+    usage: TokenUsage | None  # billed tokens: of the response, or of a billed failed attempt
     error: str | None  # error type and message of a failed attempt
     created_at: str  # UTC, ISO 8601
 
@@ -185,12 +190,34 @@ class CallLog:
         error: Exception,
         *,
         transient: bool,
+        usage: TokenUsage | None = None,
     ) -> str:
-        """Store an attempt that failed with `error` and return its call id. It has no usage."""
+        """Store an attempt that failed with `error` and return its call id.
+
+        `usage` is set only if the provider billed the attempt anyway.
+        """
         # Provider text can contain half a character; store it as an escape sequence.
         message = f"{type(error).__name__}: {error}".encode("utf-8", "backslashreplace")
         outcome = "transient_error" if transient else "fatal_error"
-        return self._record(step, request, max_output_tokens, outcome, error=message.decode())
+        return self._record(
+            step, request, max_output_tokens, outcome, error=message.decode(), usage=usage
+        )
+
+    def billed_usage(self, step: int) -> list[tuple[str, str, TokenUsage]]:
+        """Return role, kind of call and usage of every billed attempt of `step`, in order.
+
+        A response is billed; a failed attempt only if its usage was stored. The gateway
+        rebuilds the ledger of a resumed run from this.
+        """
+        query = (
+            f"SELECT role, call_kind, {', '.join(_USAGE)} FROM llm_calls "
+            f"WHERE {_SAME_STEP} AND input_tokens IS NOT NULL ORDER BY attempt"
+        )
+        rows = _query(self._conn, query, (*self._key(), step))
+        return [
+            (row["role"], row["call_kind"], TokenUsage(**{name: row[name] for name in _USAGE}))
+            for row in rows
+        ]
 
     def _record(
         self,
@@ -201,6 +228,7 @@ class CallLog:
         *,
         response: LLMResponse | None = None,
         error: str | None = None,
+        usage: TokenUsage | None = None,
     ) -> str:
         """Insert one attempt under the write lock: the next attempt number of its step."""
         for name, value in (("step", step), ("max_output_tokens", max_output_tokens)):
@@ -216,6 +244,8 @@ class CallLog:
             **_response_columns(response),
             "error": error,
         }
+        if usage is not None:  # a failed attempt that was billed
+            columns |= usage.model_dump()
         query = (
             "SELECT max(attempt) AS last, max(outcome = 'response') AS answered "
             f"FROM llm_calls WHERE {_SAME_STEP}"
@@ -298,11 +328,14 @@ def _to_call(row: sqlite3.Row) -> LoggedCall:
         parts=json.loads(row["parts"]),
         output_schema=None if row["output_schema"] is None else json.loads(row["output_schema"]),
     )
+    usage = None
+    if row["input_tokens"] is not None:
+        usage = TokenUsage(**{name: row[name] for name in _USAGE})
     response = None
     if row["outcome"] == "response":
         response = LLMResponse(
             text=json.loads(row["response_text"]),
-            usage=TokenUsage(**{name: row[name] for name in _USAGE}),
+            usage=usage,
             model_id=row["model_id"],
             stop=row["stop"],
         )
@@ -316,6 +349,7 @@ def _to_call(row: sqlite3.Row) -> LoggedCall:
         parameters=json.loads(row["parameters"]),
         outcome=row["outcome"],
         response=response,
+        usage=usage,
         error=row["error"],
         created_at=row["created_at"],
     )

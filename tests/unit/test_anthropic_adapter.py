@@ -18,9 +18,15 @@ import pytest
 
 from devteam.config import Settings, SettingsError
 from devteam.llm.anthropic_adapter import AnthropicAdapter
+from devteam.llm.budget import InputTokenCounter
 from devteam.llm.call_log import CallLog, RunKey, read_calls
 from devteam.llm.client import LLMClient, LLMRequest, RequestPart, TokenUsage
-from devteam.llm.gateway import Gateway, ProviderError, TransientProviderError
+from devteam.llm.gateway import (
+    BilledResponseError,
+    Gateway,
+    ProviderError,
+    TransientProviderError,
+)
 from devteam.storage import db
 
 KEY = "test-key-not-real"
@@ -47,7 +53,13 @@ def conn():
 
 def logged_gateway(adapter: AnthropicAdapter, conn, **options: Any) -> Gateway:
     """A gateway in front of `adapter` whose call log stores the adapter's parameters."""
-    return Gateway(adapter, CallLog(conn, RUN, adapter.call_parameters), **options)
+    log = CallLog(conn, RUN, adapter.call_parameters)
+    return Gateway(adapter, log, token_cap=30_000, **options)
+
+
+def counted(input_tokens: int = 61) -> httpx2.Response:
+    """An answer of the token-counting endpoint. The gateway counts before every call."""
+    return httpx2.Response(200, json={"input_tokens": input_tokens})
 
 
 def request(**changes: object) -> LLMRequest:
@@ -487,6 +499,7 @@ def test_a_prompt_that_cannot_be_encoded_is_a_provider_error() -> None:
 
 def test_the_gateway_retries_a_transient_error_of_the_adapter_with_backoff(conn) -> None:
     api = FakeApi(
+        counted(),
         api_error(529, "overloaded_error", "Overloaded"),
         api_error(429, "rate_limit_error", "slow down"),
         message(),
@@ -498,7 +511,8 @@ def test_the_gateway_retries_a_transient_error_of_the_adapter_with_backoff(conn)
     response = gateway.complete(request(), 800)
 
     assert response.text == "def add(a, b): return a + b"
-    assert len(api.requests) == 3  # every attempt is one call the gateway can log
+    # One count, then three attempts: every attempt is one call the gateway can log.
+    assert len(api.requests) == 4
     assert pauses == [2.0, 4.0]
     calls = read_calls(conn, RUN.sweep_id)
     assert [c.outcome for c in calls] == ["transient_error", "transient_error", "response"]
@@ -506,12 +520,12 @@ def test_the_gateway_retries_a_transient_error_of_the_adapter_with_backoff(conn)
 
 
 def test_the_gateway_does_not_repeat_a_request_the_provider_rejected(conn) -> None:
-    api = FakeApi(api_error(400, "invalid_request_error", "prompt is too long"))
+    api = FakeApi(counted(), api_error(400, "invalid_request_error", "prompt is too long"))
     pauses: list[float] = []
 
     with pytest.raises(ProviderError, match="prompt is too long"):
         logged_gateway(api.adapter(), conn, sleep=pauses.append).complete(request(), 800)
-    assert (len(api.requests), pauses) == (1, [])
+    assert (len(api.requests), pauses) == (2, [])  # the count and one call
 
 
 # --- refusal and cut-off response --------------------------------------------------------
@@ -524,12 +538,12 @@ def test_a_refusal_is_a_response_with_stop_refusal_not_an_error(conn) -> None:
         stop_details={"type": "refusal", "category": "cyber", "explanation": "declined"},
         usage={"input_tokens": 50, "output_tokens": 3},
     )
-    api = FakeApi(refusal)
+    api = FakeApi(counted(), refusal)
     response = logged_gateway(api.adapter(), conn, sleep=lambda _: None).complete(request(), 800)
 
     assert (response.stop, response.text) == ("refusal", "")
     assert response.usage == TokenUsage(input_tokens=50, output_tokens=3)
-    assert len(api.requests) == 1  # not repeated
+    assert len(api.requests) == 2  # the count and one call: not repeated
 
 
 def test_a_cut_off_response_is_a_response_with_stop_max_tokens_and_its_usage(conn) -> None:
@@ -541,12 +555,13 @@ def test_a_cut_off_response_is_a_response_with_stop_max_tokens_and_its_usage(con
         stop_reason="max_tokens",
         usage={"input_tokens": 50, "output_tokens": 800},
     )
-    api = FakeApi(cut_off)
+    api = FakeApi(counted(), cut_off)
+    # 800 is the caller's own limit, far below the budget: the response is returned.
     response = logged_gateway(api.adapter(), conn, sleep=lambda _: None).complete(request(), 800)
 
     assert (response.stop, response.text) == ("max_tokens", "def add(a,")
     assert response.usage == TokenUsage(input_tokens=50, output_tokens=800)
-    assert len(api.requests) == 1
+    assert len(api.requests) == 2
 
 
 @pytest.mark.parametrize(
@@ -571,10 +586,27 @@ def test_a_stop_reason_that_cannot_follow_our_request_is_a_provider_error(
 ) -> None:
     api = FakeApi(message(stop_reason=reason))
 
-    with pytest.raises(ProviderError, match="does not expect") as raised:
+    with pytest.raises(BilledResponseError, match="does not expect") as raised:
         api.adapter().complete(request(), 800)
     assert not isinstance(raised.value, TransientProviderError)
     assert "50 input and 12 output tokens" in str(raised.value)  # the response was paid for
+    assert raised.value.usage == TokenUsage(input_tokens=50, output_tokens=12)
+
+
+def test_a_billed_response_carries_its_cached_tokens_inside_the_input_tokens() -> None:
+    usage = {
+        "input_tokens": 50,
+        "output_tokens": 12,
+        "cache_read_input_tokens": 30,
+        "cache_creation_input_tokens": 20,
+    }
+    api = FakeApi(message(stop_reason="pause_turn", usage=usage))
+
+    with pytest.raises(BilledResponseError) as raised:
+        api.adapter().complete(request(), 800)
+    assert raised.value.usage == TokenUsage(
+        input_tokens=100, output_tokens=12, cached_input_tokens=30
+    )
 
 
 # --- benchmark mode: no prompt caching, no fallback model --------------------------------
@@ -595,6 +627,12 @@ def test_a_request_has_no_prompt_caching_and_no_fallback_model() -> None:
 
 
 # --- counting input tokens before a call (for the budget check, B-14) --------------------
+
+
+def test_the_adapter_has_the_signature_of_the_counter_protocol() -> None:
+    method, protocol = AnthropicAdapter.count_input_tokens, InputTokenCounter.count_input_tokens
+    assert inspect.signature(method) == inspect.signature(protocol)
+    assert get_type_hints(method) == get_type_hints(protocol)
 
 
 def test_count_input_tokens_returns_the_number_the_provider_counts() -> None:

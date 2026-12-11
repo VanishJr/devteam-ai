@@ -97,15 +97,46 @@ def test_an_attempt_is_stored_with_model_parameters_prompt_usage_time_and_tagged
 
 
 def test_a_failed_attempt_is_stored_without_usage(conn, log):
-    # An adapter reports a stop reason it does not know: tokens were spent, usage is unknown.
-    error = ProviderError("unknown stop reason 'paused'")
+    error = ProviderError("invalid x-api-key")
     log.record_failure(1, REQUEST, 700, error, transient=False)
 
     [call] = read_calls(conn, RUN.sweep_id)
     assert (call.outcome, call.response) == ("fatal_error", None)
-    assert call.error == "ProviderError: unknown stop reason 'paused'"
+    assert call.error == "ProviderError: invalid x-api-key"
+    assert call.usage is None
     usage = conn.execute("SELECT input_tokens, output_tokens, cached_input_tokens FROM llm_calls")
     assert tuple(usage.fetchone()) == (None, None, None)
+    assert log.billed_usage(1) == []
+
+
+def test_a_failed_attempt_that_was_billed_is_stored_with_its_usage(conn, log):
+    # An adapter reports a stop reason it does not know: the response was billed anyway.
+    billed = TokenUsage(input_tokens=50, output_tokens=12, cached_input_tokens=0)
+    error = ProviderError("unknown stop reason 'paused'")
+    log.record_failure(1, REQUEST, 700, error, transient=False, usage=billed)
+
+    [call] = read_calls(conn, RUN.sweep_id)
+    assert (call.outcome, call.response, call.usage) == ("fatal_error", None, billed)
+    usage = conn.execute("SELECT input_tokens, output_tokens, cached_input_tokens FROM llm_calls")
+    assert tuple(usage.fetchone()) == (50, 12, 0)
+    assert verify_calls(conn) == []  # the usage is part of the call id
+
+
+def test_billed_usage_returns_every_billed_attempt_of_one_step_of_one_run(conn, log):
+    billed = TokenUsage(input_tokens=50, output_tokens=12)
+    _transient(log, 1)  # not billed
+    log.record_failure(1, REQUEST, 700, ProviderError("unknown"), transient=False, usage=billed)
+    log.record_response(1, REQUEST, 700, RESPONSE)
+    log.record_response(2, REQUEST, 700, RESPONSE)
+    other_run = CallLog(conn, RUN.model_copy(update={"repetition": 4}), PARAMETERS)
+    other_run.record_response(1, REQUEST, 700, RESPONSE)
+
+    assert log.billed_usage(1) == [
+        ("tester", "change_request", billed),
+        ("tester", "change_request", RESPONSE.usage),
+    ]
+    assert log.billed_usage(2) == [("tester", "change_request", RESPONSE.usage)]
+    assert log.billed_usage(3) == []
 
 
 def test_attempt_numbers_go_on_within_a_step_and_start_again_at_the_next_step(conn, log):

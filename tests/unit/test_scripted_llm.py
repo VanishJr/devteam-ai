@@ -8,6 +8,7 @@ from typing import get_type_hints
 import pytest
 from pydantic import ValidationError
 
+from devteam.llm.budget import InputTokenCounter
 from devteam.llm.client import LLMClient, LLMRequest, LLMResponse, RequestPart, TokenUsage
 from devteam.llm.fake import (
     ScriptedCall,
@@ -115,6 +116,38 @@ def test_scripted_llm_returns_a_complete_response_like_an_adapter() -> None:
 def test_scripted_llm_has_the_signature_of_the_client_protocol() -> None:
     assert inspect.signature(ScriptedLLM.complete) == inspect.signature(LLMClient.complete)
     assert get_type_hints(ScriptedLLM.complete) == get_type_hints(LLMClient.complete)
+
+
+# --- counting input tokens (for the budget, B-14) ---------------------------------------
+
+
+def test_scripted_llm_has_the_signature_of_the_counter_protocol() -> None:
+    method, protocol = ScriptedLLM.count_input_tokens, InputTokenCounter.count_input_tokens
+    assert inspect.signature(method) == inspect.signature(protocol)
+    assert get_type_hints(method) == get_type_hints(protocol)
+
+
+@pytest.mark.parametrize(
+    ("texts", "tokens"),
+    [(["abcd"], 1), (["abcd", "e"], 2), (["12345678"], 2), (["x" * 49], 13), ([""], 0)],
+)
+def test_scripted_llm_counts_one_token_per_four_characters_rounded_up(
+    texts: list[str], tokens: int
+) -> None:
+    parts = [RequestPart(origin="template", text=text) for text in texts]
+
+    assert scripted().count_input_tokens(request(parts=parts)) == tokens
+
+
+def test_counting_uses_no_step_and_is_not_a_call() -> None:
+    llm = scripted(step(text="first"))
+
+    llm.count_input_tokens(request())
+    llm.count_input_tokens(request())
+
+    assert llm.counted == [request(), request()]
+    assert (llm.calls, llm.steps_left) == ([], 1)
+    assert llm.complete(request(), max_output_tokens=1000).text == "first"
 
 
 def test_steps_left_counts_down_to_zero() -> None:
