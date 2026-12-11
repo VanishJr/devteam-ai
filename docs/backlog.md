@@ -299,7 +299,7 @@ held-out.
 
 ### B-14 · Budget ledger · P0
 
-**Owner:** unassigned · **Issue:** #14 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Ivan · **Issue:** #14 · **PR:** #62 · **Closed:** – · **Done by:** Ivan (budget rules and ledger, budget and ledger steps of the gateway, counting in the scripted LLM)
 
 **Why:** equal budgets are the basis of the comparison.
 
