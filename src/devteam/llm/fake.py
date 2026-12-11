@@ -32,9 +32,14 @@ object built in a test:
   ("transient") or `ProviderError` ("fatal"), which is how the gateway's retries are
   tested without a provider.
 
+The gateway counts the input tokens of a request before it calls (`count_input_tokens`).
+The scripted LLM counts one token per four characters of the prompt, rounded up. The count
+uses no step of the session and is not a call; the counted requests are kept in `counted`.
+
 Requirements (docs/requirements.md): N8.
 """
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Self
@@ -121,6 +126,7 @@ class ScriptedLLM:
         self._session = session
         self._answered = 0  # counted here, so that a test may clear `calls` safely
         self.calls: list[ScriptedCall] = []
+        self.counted: list[LLMRequest] = []
 
     @classmethod
     def from_file(cls, path: Path) -> Self:
@@ -131,6 +137,11 @@ class ScriptedLLM:
     def steps_left(self) -> int:
         """How many steps have not been asked for yet. 0 after a complete replay."""
         return len(self._session.steps) - self._answered
+
+    def count_input_tokens(self, request: LLMRequest) -> int:
+        """Count one token per four characters of the prompt, rounded up."""
+        self.counted.append(request)
+        return math.ceil(sum(len(part.text) for part in request.parts) / 4)
 
     def complete(self, request: LLMRequest, max_output_tokens: int) -> LLMResponse:
         """Record the call and return the next scripted response, or raise its error.
