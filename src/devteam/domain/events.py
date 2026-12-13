@@ -153,12 +153,18 @@ class PlanCreated(RunEvent):
 
 
 class RevisionCreated(RunEvent):
-    """The code author wrote a revision. Revision 1 is the first of the run."""
+    """The code author wrote a revision. Revision 1 is the first of the run.
+
+    `tokens_used` is the running total of the run's ledger (input plus output tokens of
+    every call so far) at the moment the revision was saved. The call log can confirm it
+    through `llm_call_id`.
+    """
 
     event_type = "revision_created"
     revision: RevisionNumber
     code_hash: ArtifactHash
     llm_call_id: LlmCallId
+    tokens_used: Annotated[StrictInt, Field(ge=0)]
 
 
 class TestsCreated(RunEvent):
