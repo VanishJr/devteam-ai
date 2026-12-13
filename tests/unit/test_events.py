@@ -64,7 +64,9 @@ def one_event_of_each_type() -> list[RunEvent]:
             plan=Plan(steps=["Add a and b."], acceptance_criteria=["add(1, 2) == 3"]),
             llm_call_id="call-1",
         ),
-        RevisionCreated(ids=IDS, revision=1, code_hash=CODE_HASH, llm_call_id="call-2"),
+        RevisionCreated(
+            ids=IDS, revision=1, code_hash=CODE_HASH, llm_call_id="call-2", tokens_used=1200
+        ),
         TestsCreated(ids=IDS, tests_hash=TESTS_HASH, llm_call_id="call-3"),
         ExecutionFinished(
             ids=IDS, revision=1, tests_hash=TESTS_HASH, report_hash=OTHER_HASH, all_passed=False
@@ -147,7 +149,9 @@ def test_an_id_must_be_a_non_empty_string(value: object) -> None:
 
 def test_a_retry_carries_its_parent_attempt_and_the_event_it_started_from() -> None:
     retry = AttemptStarted(ids=RETRY_IDS, variant="team", mode="product")
-    later = RevisionCreated(ids=RETRY_IDS, revision=1, code_hash=CODE_HASH, llm_call_id="c")
+    later = RevisionCreated(
+        ids=RETRY_IDS, revision=1, code_hash=CODE_HASH, llm_call_id="c", tokens_used=0
+    )
 
     for event in (retry, later):
         assert event.log_arguments()["parent_attempt_id"] == "attempt-1"
@@ -189,15 +193,33 @@ def test_every_event_goes_into_the_event_log_and_comes_back_unchanged(log) -> No
 
 
 def test_revision_created_names_its_artifact_and_llm_call_under_the_hash_chain(log) -> None:
-    event = RevisionCreated(ids=IDS, revision=1, code_hash=CODE_HASH, llm_call_id="call-2")
+    event = RevisionCreated(
+        ids=IDS, revision=1, code_hash=CODE_HASH, llm_call_id="call-2", tokens_used=1200
+    )
 
     stored = log.append(**event.log_arguments())
 
-    assert stored.payload == {"revision": 1, "code_hash": CODE_HASH, "llm_call_id": "call-2"}
+    assert stored.payload == {
+        "revision": 1,
+        "code_hash": CODE_HASH,
+        "llm_call_id": "call-2",
+        "tokens_used": 1200,
+    }
     with pytest.raises(ValidationError):
-        RevisionCreated(ids=IDS, revision=1, code_hash=CODE_HASH, llm_call_id="")
+        RevisionCreated(ids=IDS, revision=1, code_hash=CODE_HASH, llm_call_id="", tokens_used=0)
     with pytest.raises(ValidationError):
-        RevisionCreated(ids=IDS, revision=1, code_hash="abc", llm_call_id="call-2")
+        RevisionCreated(ids=IDS, revision=1, code_hash="abc", llm_call_id="c", tokens_used=0)
+
+
+@pytest.mark.parametrize("tokens_used", [None, -1, "1200", True, 1200.0])
+def test_revision_created_records_the_running_token_total(tokens_used: object) -> None:
+    fields = {"ids": IDS, "revision": 1, "code_hash": CODE_HASH, "llm_call_id": "call-2"}
+
+    assert RevisionCreated(**fields, tokens_used=0).tokens_used == 0
+    with pytest.raises(ValidationError):
+        RevisionCreated(**fields)  # the total is required
+    with pytest.raises(ValidationError):
+        RevisionCreated(**fields, tokens_used=tokens_used)
 
 
 def test_read_event_rejects_an_unknown_type_and_content_that_does_not_fit(log) -> None:
