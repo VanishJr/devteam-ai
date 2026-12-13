@@ -6,7 +6,7 @@ import pytest
 
 from devteam.storage import db
 
-OUR_TABLES = {"events", "artifacts", "artifact_llm_calls"}
+OUR_TABLES = {"events", "artifacts", "artifact_llm_calls", "llm_calls"}
 
 
 @pytest.fixture
@@ -31,14 +31,16 @@ def _schema(conn) -> list[tuple]:
     return [tuple(row) for row in rows]
 
 
-def _add_migration(monkeypatch, script: str) -> None:
-    """Pretend the code ships a second migration with the given SQL."""
+def _add_migration(monkeypatch, script: str) -> int:
+    """Pretend the code ships one more migration with the given SQL; return its version."""
     real_read = db._read_script
-    monkeypatch.setattr(db, "MIGRATIONS", (*db.MIGRATIONS, (2, "second.sql")))
-    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    version = db.SCHEMA_VERSION + 1
+    monkeypatch.setattr(db, "MIGRATIONS", (*db.MIGRATIONS, (version, "next.sql")))
+    monkeypatch.setattr(db, "SCHEMA_VERSION", version)
     monkeypatch.setattr(
-        db, "_read_script", lambda name: script if name == "second.sql" else real_read(name)
+        db, "_read_script", lambda name: script if name == "next.sql" else real_read(name)
     )
+    return version
 
 
 def test_schema_is_created_by_a_migration_step(conn):
@@ -56,7 +58,7 @@ def test_schema_version_is_stored_in_the_database_file(db_path, conn):
     conn.close()
 
     plain = sqlite3.connect(db_path)  # no code of ours involved
-    assert plain.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 1
+    assert plain.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 2
     plain.close()
 
 
@@ -87,12 +89,12 @@ def test_a_later_migration_is_applied_on_top_of_an_existing_database(conn, monke
     db.migrate(conn)
     conn.execute("INSERT INTO artifacts (hash, content, created_at) VALUES (?, ?, ?)",
                  ("a" * 64, b"kept", "2026-12-05T00:00:00+00:00"))  # fmt: skip
-    _add_migration(monkeypatch, "CREATE TABLE added_later (x INTEGER) STRICT;")
+    version = _add_migration(monkeypatch, "CREATE TABLE added_later (x INTEGER) STRICT;")
 
-    assert db.migrate(conn) == 2
+    assert db.migrate(conn) == version
 
     assert _tables(conn) == OUR_TABLES | {"added_later"}
-    assert db.schema_version(conn) == 2
+    assert db.schema_version(conn) == version
     assert conn.execute("SELECT content FROM artifacts").fetchone()[0] == b"kept"
 
 
@@ -139,3 +141,19 @@ def test_foreign_keys_are_enforced_on_our_connections(conn):
             "VALUES (?, 'call-1', '2026-12-05T00:00:00+00:00')",
             ("f" * 64,),
         )
+
+
+def test_a_version_1_database_gets_the_call_log_and_keeps_its_data(conn, monkeypatch):
+    with monkeypatch.context() as patch:  # the code as it was released with version 1
+        patch.setattr(db, "MIGRATIONS", db.MIGRATIONS[:1])
+        patch.setattr(db, "SCHEMA_VERSION", 1)
+        assert db.migrate(conn) == 1
+    assert _tables(conn) == OUR_TABLES - {"llm_calls"}
+    conn.execute("INSERT INTO artifacts (hash, content, created_at) VALUES (?, ?, ?)",
+                 ("a" * 64, b"kept", "2026-12-05T00:00:00+00:00"))  # fmt: skip
+
+    assert db.migrate(conn) == 2
+
+    assert _tables(conn) == OUR_TABLES
+    assert db.schema_version(conn) == 2
+    assert conn.execute("SELECT content FROM artifacts").fetchone()[0] == b"kept"

@@ -6,8 +6,8 @@ adds nothing, and content that was changed behind our back no longer matches its
 
 An artifact produced by a model links to the LLM call that produced it. The link is a row
 in its own table, because two calls can produce the same content: the content is stored
-once and keeps a link to each call. The call log itself is backlog item B-15; until then
-the call id is any non-empty string the caller chooses.
+once and keeps a link to each call. The call id is the `call_id` of a row of the LLM call
+log (`devteam.llm.call_log`); the database does not check that the row exists.
 
 Events refer to artifacts by putting the hash into their payload. The event says what the
 artifact is (a revision, a test suite, a log); the store only keeps bytes.

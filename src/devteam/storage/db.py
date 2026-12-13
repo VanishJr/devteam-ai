@@ -21,7 +21,7 @@ from pathlib import Path
 
 # (schema version, SQL script in this package), oldest first. A schema change is a new
 # entry with a new script. A script that has been released is never edited.
-MIGRATIONS: tuple[tuple[int, str], ...] = ((1, "schema.sql"),)
+MIGRATIONS: tuple[tuple[int, str], ...] = ((1, "schema.sql"), (2, "migration_2_llm_calls.sql"))
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 
 
