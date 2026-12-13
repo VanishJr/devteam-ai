@@ -1,9 +1,9 @@
 """Event types written to the append-only log.
 
 One event per step of a run: task submitted, plan created, revision created, tests
-created, execution finished, change requested, test disputed, dispute settled, run ready
-for review, run failed, run budget-exhausted, changes requested by human, run approved,
-run exported, run resumed, attempt started from a checkpoint.
+created, execution finished, load checked, change requested, test disputed, dispute
+settled, run ready for review, run failed, run budget-exhausted, changes requested by
+human, run approved, run exported, run resumed, attempt started from a checkpoint.
 
 Each event type is its own class, so the content of every event is checked before it is
 written: a stored event can never be corrected. The IDs sit in `EventIds`, the content in
@@ -187,6 +187,20 @@ class ExecutionFinished(RunEvent):
     all_passed: StrictBool
 
 
+class LoadChecked(RunEvent):
+    """The sandbox loaded a revision without any test, for example in `single-oneshot`.
+
+    This is not a test result: with no test, "all passed" would claim a success nobody
+    checked. The event moves no run to another state; it records whether the code loads,
+    and the report holds the load error if it did not.
+    """
+
+    event_type = "load_checked"
+    revision: RevisionNumber
+    report_hash: ArtifactHash  # the ExecutionReport with no test results, as JSON
+    loaded: StrictBool  # the report has no load error
+
+
 class ChangeRequested(RunEvent):
     """The test author wrote a change request from the execution report."""
 
@@ -300,6 +314,7 @@ EVENT_TYPES: dict[str, type[RunEvent]] = {
         RevisionCreated,
         TestsCreated,
         ExecutionFinished,
+        LoadChecked,
         ChangeRequested,
         TestDisputed,
         DisputeSettled,

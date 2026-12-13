@@ -15,6 +15,7 @@ from devteam.domain.events import (
     DisputeSettled,
     EventIds,
     ExecutionFinished,
+    LoadChecked,
     PlanCreated,
     RevisionCreated,
     RunApproved,
@@ -71,6 +72,7 @@ def one_event_of_each_type() -> list[RunEvent]:
         ExecutionFinished(
             ids=IDS, revision=1, tests_hash=TESTS_HASH, report_hash=OTHER_HASH, all_passed=False
         ),
+        LoadChecked(ids=IDS, revision=1, report_hash=OTHER_HASH, loaded=True),
         ChangeRequested(
             ids=IDS,
             change_request=ChangeRequest(failed_tests=[], what_to_change="Fix the syntax."),
@@ -257,6 +259,22 @@ def test_review_events_carry_a_decision_that_matches_them() -> None:
         RunApproved(ids=IDS, decision=SEND_BACK)
     with pytest.raises(ValidationError):
         ChangesRequestedByHuman(ids=IDS, decision=APPROVE)
+
+
+def test_load_checked_records_a_load_without_claiming_any_test_passed() -> None:
+    failed = LoadChecked(ids=IDS, revision=1, report_hash=OTHER_HASH, loaded=False)
+
+    assert failed.log_arguments()["payload"] == {
+        "revision": 1,
+        "report_hash": OTHER_HASH,
+        "loaded": False,
+    }
+    assert not {"tests_hash", "all_passed"} & set(LoadChecked.model_fields)
+    for loaded in ("yes", 1, None):
+        with pytest.raises(ValidationError):
+            LoadChecked(ids=IDS, revision=1, report_hash=OTHER_HASH, loaded=loaded)
+    with pytest.raises(ValidationError):
+        LoadChecked(ids=IDS, revision=1, loaded=True)  # the report is required
 
 
 @pytest.mark.parametrize("revision", ["1", True, 0, 1.0])
