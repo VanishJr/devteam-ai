@@ -24,7 +24,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import ValidationError, field_validator
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from devteam.config import REPO_ROOT, Settings
@@ -173,7 +173,7 @@ def check_content(file: RawFile, data: bytes) -> None:
     else:
         got = f"{len(data)} bytes with SHA-256 {sha256_hex(data)}"
     raise FetchError(
-        f"{file.name}: checksum mismatch, nothing was saved. Expected {file.size} bytes "
+        f"{file.name}: checksum mismatch, this file was not saved. Expected {file.size} bytes "
         f"with SHA-256 {file.sha256}, got {got}. "
         "The download was damaged or the source changed. Run the command again; if it "
         "fails the same way, tell the data lead instead of changing the pinned values."
@@ -217,15 +217,35 @@ def prepare_raw_dir(raw_dir: Path, public_dir: Path) -> None:
         raise FetchError(f"could not create the raw data folder {raw_dir}: {error}") from None
 
 
+def ignore_result(result: FetchResult) -> None:
+    """The default for `fetch_all(on_result=...)`: do nothing."""
+
+
 def fetch_all(
     raw_dir: Path,
     public_dir: Path,
     files: Sequence[RawFile] = RAW_FILES,
     download: Download = download_url,
+    on_result: Callable[[FetchResult], None] = ignore_result,
 ) -> list[FetchResult]:
-    """Fetch every file into `raw_dir`, in order. Stops at the first error."""
+    """Fetch every file into `raw_dir`, in order. Stops at the first error.
+
+    `on_result` is called as soon as each file is done, so the command can report a file
+    before a later one fails.
+    """
     prepare_raw_dir(raw_dir, public_dir)
-    return [fetch_one(raw_dir, file, download) for file in files]
+    results = []
+    for file in files:
+        result = fetch_one(raw_dir, file, download)
+        on_result(result)
+        results.append(result)
+    return results
+
+
+def print_result(result: FetchResult) -> None:
+    """Print one line for a file that is in place with the right checksum."""
+    status = "downloaded" if result.downloaded else "already present"
+    print(f"  {result.file.name}: {status}, checksum ok", flush=True)
 
 
 def main(files: Sequence[RawFile] = RAW_FILES, download: Download = download_url) -> int:
@@ -236,20 +256,20 @@ def main(files: Sequence[RawFile] = RAW_FILES, download: Download = download_url
     try:
         raw_dir = RawDataSettings().raw_data_dir
         public_dir = Settings().public_data_dir
-    except ValidationError as error:
+    # ValidationError (an invalid value) is a ValueError, as is a .env that is not UTF-8;
+    # OSError: a .env that cannot be read.
+    except (ValueError, OSError) as error:
         print(
-            f"devteam data fetch: error: invalid setting in .env or the environment: {error}",
+            f"devteam data fetch: error: could not read the settings from .env or the "
+            f"environment: {error}",
             file=sys.stderr,
         )
         return 1
     print(f"Fetching MBPP-sanitized and MBPP+ into {raw_dir}", flush=True)
     try:
-        results = fetch_all(raw_dir, public_dir, files, download)
+        fetch_all(raw_dir, public_dir, files, download, on_result=print_result)
     except FetchError as error:
         print(f"devteam data fetch: error: {error}", file=sys.stderr)
         return 1
-    for result in results:
-        status = "downloaded" if result.downloaded else "already present"
-        print(f"  {result.file.name}: {status}, checksum ok")
     print("Done. The raw data holds hidden tests: never commit it or paste it anywhere.")
     return 0

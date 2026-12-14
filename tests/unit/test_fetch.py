@@ -1,12 +1,14 @@
 """B-04: `devteam data fetch` downloads pinned files, checks them and keeps them out of git.
 
 No test touches the network. Downloads are replaced by a fake that serves made-up bytes,
-and the real download function is tested against a patched `urlopen`.
+and the real download function is tested against a patched `urlopen`. No test reads the
+developer's `.env` or `DEVTEAM_` variables from the shell.
 """
 
 import hashlib
 import http.client
 import io
+import os
 import re
 import shutil
 import subprocess
@@ -32,6 +34,16 @@ def made_up_file(name: str, content: bytes) -> fetch.RawFile:
 
 CONTENT = {"tasks.json": b'[{"task_id": 1, "text": "made up"}]', "tests.parquet": b"PAR1 fake"}
 FILES = tuple(made_up_file(name, content) for name, content in CONTENT.items())
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's shell and `.env` out of every test: the command reads settings."""
+    for name in list(os.environ):
+        if name.startswith("DEVTEAM_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setitem(fetch.Settings.model_config, "env_file", None)
+    monkeypatch.setitem(fetch.RawDataSettings.model_config, "env_file", None)
 
 
 class FakeDownload:
@@ -274,6 +286,21 @@ def test_the_command_prints_one_line_per_file(tmp_path, monkeypatch, capsys) -> 
         assert f"{file.name}: downloaded, checksum ok" in output
 
 
+def test_a_file_saved_before_a_later_failure_is_still_reported(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("DEVTEAM_RAW_DATA_DIR", str(tmp_path / "raw"))
+    saved, failing = FILES
+    download = FakeDownload({saved.url: CONTENT[saved.name], failing.url: b"damaged"})
+
+    exit_code = fetch.main(FILES, download)
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert f"{saved.name}: downloaded, checksum ok" in captured.out
+    assert f"{failing.name}: checksum mismatch, this file was not saved" in captured.err
+
+
 def test_an_invalid_setting_gives_a_message_not_a_traceback(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("DEVTEAM_RAW_DATA_DIR", str(tmp_path / "raw"))
     monkeypatch.setenv("DEVTEAM_TOKEN_CAP_PER_RUN", "0")  # unrelated to data, still invalid
@@ -283,8 +310,26 @@ def test_an_invalid_setting_gives_a_message_not_a_traceback(tmp_path, monkeypatc
 
     error_output = capsys.readouterr().err
     assert exit_code == 1
-    assert error_output.startswith("devteam data fetch: error: invalid setting")
+    assert error_output.startswith("devteam data fetch: error: could not read the settings")
     assert "token_cap_per_run" in error_output
+    assert download.urls == []
+
+
+def test_a_dotenv_that_cannot_be_decoded_gives_a_message_not_a_traceback(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    dotenv = tmp_path / ".env"
+    dotenv.write_bytes(b"DEVTEAM_MODEL=\xff\xfe\n")  # not UTF-8
+    monkeypatch.setitem(fetch.Settings.model_config, "env_file", dotenv)
+    monkeypatch.setitem(fetch.RawDataSettings.model_config, "env_file", dotenv)
+    download = FakeDownload()
+
+    exit_code = fetch.main(FILES, download)
+
+    assert exit_code == 1
+    assert capsys.readouterr().err.startswith(
+        "devteam data fetch: error: could not read the settings"
+    )
     assert download.urls == []
 
 
