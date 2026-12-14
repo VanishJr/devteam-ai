@@ -1,5 +1,7 @@
 """B-05: run-time code reads public task records and the frozen ID lists through `public`."""
 
+import traceback
+
 import pytest
 
 from devteam.benchmark import public
@@ -52,6 +54,8 @@ def test_an_invalid_public_record_is_refused_without_its_content(public_folder) 
 
     assert "asserts" in str(caught.value)  # the field is named
     assert "made_up_hidden" not in str(caught.value)  # its content is not
+    # Nor is it in the traceback: pydantic's own error, which quotes the input, is not shown.
+    assert "made_up_hidden" not in "".join(traceback.format_exception(caught.value))
 
 
 def test_a_public_record_that_is_not_utf8_is_refused_without_its_content(public_folder) -> None:
@@ -62,6 +66,8 @@ def test_a_public_record_that_is_not_utf8_is_refused_without_its_content(public_
 
     assert "made-up hidden" not in str(caught.value)
     assert "made-up hidden" not in repr(caught.value)
+    # The decode error, whose repr holds the whole file, is not shown with it.
+    assert caught.value.__suppress_context__
 
 
 class IntThatFormatsAsAPath(int):
