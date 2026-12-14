@@ -70,6 +70,7 @@ uv run pytest                # tests (never the ones marked `live`)
 uv run ruff check .          # lint
 uv run ruff format .         # format
 uv run lint-imports          # check the import contracts: hidden data, provider SDKs
+uv run devteam data fetch    # download MBPP and MBPP+ into data/raw/ (gitignored)
 ```
 
 Commands for running the app, building the sandbox image, fetching data and running sweeps are

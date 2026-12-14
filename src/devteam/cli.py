@@ -53,7 +53,9 @@ def cmd_eval(args: argparse.Namespace) -> int:
 
 def cmd_data_fetch(args: argparse.Namespace) -> int:
     """Download MBPP and MBPP+ into the raw data folder."""
-    return _not_implemented("data fetch", "B-04")
+    from devteam.benchmark import fetch
+
+    return fetch.main()
 
 
 def cmd_data_split(args: argparse.Namespace) -> int:
