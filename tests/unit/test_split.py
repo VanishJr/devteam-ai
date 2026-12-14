@@ -7,6 +7,7 @@ read it (AGENTS.md rule 1). The code strings are only parsed with `ast`, never r
 import hashlib
 import json
 import re
+from pathlib import Path
 
 import pyarrow
 import pyarrow.parquet
@@ -106,6 +107,28 @@ def folders(tmp_path, monkeypatch):
 
 def json_files(folder) -> dict[str, dict]:
     return {path.name: json.loads(path.read_text()) for path in sorted(folder.iterdir())}
+
+
+def snapshot(folder) -> dict[str, bytes]:
+    """Every file under `folder`, by its path inside the folder, with its bytes."""
+    return {
+        str(path.relative_to(folder)): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+def write_earlier_split(root) -> dict[str, dict[str, bytes]]:
+    """Put the records of a made-up earlier split in place; return a snapshot of both."""
+    for name in ("public", "hidden"):
+        (root / name).mkdir(exist_ok=True)
+        (root / name / "77.json").write_text(f'{{"earlier": "{name}"}}')
+    (root / "hidden" / "excluded.json").write_text("[]")
+    return {name: snapshot(root / name) for name in ("public", "hidden")}
+
+
+def entries(root) -> list[str]:
+    return sorted(path.name for path in root.iterdir())
 
 
 # --- Criterion: public and hidden records go to separate folders ---
@@ -340,14 +363,72 @@ def test_a_new_split_leaves_no_record_of_an_earlier_one(folders, monkeypatch) ->
     assert sorted(path.name for path in (folders / "public").iterdir()) == ["2.json", "3.json"]
 
 
-def test_a_folder_with_files_the_split_did_not_write_is_left_alone(folders, capsys) -> None:
-    (folders / "public").mkdir()
-    (folders / "public" / "notes.txt").write_text("mine")
+@pytest.mark.parametrize(
+    "foreign",
+    ["public/notes.txt", "hidden/.DS_Store", "public/train.json", "hidden/drafts/2.json"],
+)
+def test_no_folder_is_replaced_if_either_holds_files_the_split_did_not_write(
+    folders, capsys, foreign
+) -> None:
+    write_earlier_split(folders)
+    (folders / foreign).parent.mkdir(exist_ok=True)
+    (folders / foreign).write_text("mine")
+    before = {name: snapshot(folders / name) for name in ("public", "hidden")}
 
     assert cli.main(["data", "split"]) == 1
 
     assert "files that the split did not write" in capsys.readouterr().err
-    assert (folders / "public" / "notes.txt").read_text() == "mine"
+    assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
+    assert entries(folders) == ["hidden", "public", "raw"]
+
+
+def test_no_folder_is_replaced_if_writing_a_new_folder_fails(folders, monkeypatch, capsys) -> None:
+    before = write_earlier_split(folders)
+    write_text = Path.write_text
+
+    def fail_in_the_hidden_work_folder(self, *args, **kwargs):
+        if ".hidden.split-" in str(self):
+            raise OSError("made-up disk error")
+        return write_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_in_the_hidden_work_folder)
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert "made-up disk error" in capsys.readouterr().err
+    assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
+    assert entries(folders) == ["hidden", "public", "raw"]
+
+
+def test_a_failed_swap_puts_the_old_folder_back(folders, monkeypatch, capsys) -> None:
+    before = write_earlier_split(folders)
+    rename = Path.rename
+
+    def fail_to_move_the_new_hidden_folder_in(self, target):
+        if self.name == "new" and Path(target) == folders / "hidden":
+            raise OSError("made-up rename error")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", fail_to_move_the_new_hidden_folder_in)
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert "made-up rename error" in capsys.readouterr().err
+    assert snapshot(folders / "hidden") == before["hidden"]
+    assert entries(folders) == ["hidden", "public", "raw"]
+
+
+def test_folders_next_to_the_output_folders_are_left_alone(folders) -> None:
+    neighbours = ["hidden.old", "public.new", "public.old"]
+    for name in neighbours:
+        (folders / name).mkdir()
+        (folders / name / "thesis.txt").write_text("somebody else's work")
+
+    assert cli.main(["data", "split"]) == 0
+
+    for name in neighbours:
+        assert (folders / name / "thesis.txt").read_text() == "somebody else's work"
+    assert entries(folders) == sorted(["hidden", "public", "raw", *neighbours])
 
 
 def test_raw_files_that_do_not_match_their_checksum_are_refused(folders, capsys) -> None:
