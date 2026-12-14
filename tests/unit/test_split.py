@@ -382,7 +382,7 @@ def test_a_decorator_in_the_body_of_the_entry_point_is_still_checked() -> None:
     assert problems == ["task 2: a line of a hidden test or reference solution"]
 
 
-@pytest.mark.parametrize("character", [" ", "\x0c", "\x85"], ids=["U+2028", "FF", "NEL"])
+@pytest.mark.parametrize("character", ["\u2028", "\x0c", "\x85"], ids=["U+2028", "FF", "NEL"])
 def test_line_breaks_inside_strings_do_not_shift_the_checked_lines(character) -> None:
     # Python does not end a line at these characters; str.splitlines() does.
     reference = (
