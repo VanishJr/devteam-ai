@@ -5,6 +5,7 @@ and the real download function is tested against a patched `urlopen`.
 """
 
 import hashlib
+import http.client
 import io
 import re
 import shutil
@@ -52,7 +53,7 @@ def test_downloads_every_file_into_the_raw_folder(tmp_path) -> None:
     raw_dir = tmp_path / "raw"
     download = FakeDownload()
 
-    results = fetch.fetch_all(raw_dir, FILES, download)
+    results = fetch.fetch_all(raw_dir, tmp_path / "public", FILES, download)
 
     assert download.urls == [file.url for file in FILES]
     assert [result.downloaded for result in results] == [True, True]
@@ -99,7 +100,7 @@ def test_a_checksum_mismatch_stops_with_a_clear_error_and_saves_nothing(tmp_path
     download = FakeDownload({FILES[0].url: CONTENT[FILES[0].name], bad.url: served})
 
     with pytest.raises(fetch.FetchError) as error:
-        fetch.fetch_all(raw_dir, FILES, download)
+        fetch.fetch_all(raw_dir, tmp_path / "public", FILES, download)
 
     message = str(error.value)
     assert bad.name in message
@@ -109,6 +110,19 @@ def test_a_checksum_mismatch_stops_with_a_clear_error_and_saves_nothing(tmp_path
     assert not (raw_dir / f"{bad.name}.part").exists()
 
 
+def test_a_longer_download_is_reported_as_longer_not_with_a_truncated_checksum(tmp_path) -> None:
+    bad = FILES[1]
+    served = CONTENT[bad.name] + b" and more"
+    download = FakeDownload({FILES[0].url: CONTENT[FILES[0].name], bad.url: served})
+
+    with pytest.raises(fetch.FetchError) as error:
+        fetch.fetch_all(tmp_path / "raw", tmp_path / "public", FILES, download)
+
+    message = str(error.value)
+    assert f"got more than {bad.size} bytes" in message
+    assert fetch.sha256_hex(served[: bad.size + 1]) not in message
+
+
 def test_the_download_asks_for_one_byte_more_than_expected(tmp_path) -> None:
     asked: list[int] = []
 
@@ -116,7 +130,7 @@ def test_the_download_asks_for_one_byte_more_than_expected(tmp_path) -> None:
         asked.append(max_bytes)
         return CONTENT[url.rsplit("/", 1)[1]]
 
-    fetch.fetch_all(tmp_path / "raw", FILES, download)
+    fetch.fetch_all(tmp_path / "raw", tmp_path / "public", FILES, download)
 
     assert asked == [file.size + 1 for file in FILES]
 
@@ -126,10 +140,10 @@ def test_the_download_asks_for_one_byte_more_than_expected(tmp_path) -> None:
 
 def test_a_second_run_downloads_nothing(tmp_path) -> None:
     raw_dir = tmp_path / "raw"
-    fetch.fetch_all(raw_dir, FILES, FakeDownload())
+    fetch.fetch_all(raw_dir, tmp_path / "public", FILES, FakeDownload())
     second = FakeDownload()
 
-    results = fetch.fetch_all(raw_dir, FILES, second)
+    results = fetch.fetch_all(raw_dir, tmp_path / "public", FILES, second)
 
     assert second.urls == []
     assert [result.downloaded for result in results] == [False, False]
@@ -142,10 +156,40 @@ def test_a_damaged_file_is_downloaded_again(tmp_path) -> None:
     (raw_dir / damaged.name).write_bytes(b"cut off")
     download = FakeDownload()
 
-    fetch.fetch_all(raw_dir, FILES, download)
+    fetch.fetch_all(raw_dir, tmp_path / "public", FILES, download)
 
     assert damaged.url in download.urls
     assert (raw_dir / damaged.name).read_bytes() == CONTENT[damaged.name]
+
+
+def test_an_existing_file_that_cannot_be_read_gives_a_clear_error(tmp_path, monkeypatch) -> None:
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    present = raw_dir / FILES[0].name
+    present.write_bytes(CONTENT[FILES[0].name])
+
+    def unreadable(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    # Patched instead of chmod, because a test run as root can read any file.
+    monkeypatch.setattr(fetch.Path, "read_bytes", unreadable)
+
+    with pytest.raises(fetch.FetchError) as error:
+        fetch.fetch_all(raw_dir, tmp_path / "public", FILES, FakeDownload())
+
+    assert f"could not read {present}" in str(error.value)
+
+
+def test_a_failed_write_leaves_no_partial_file(tmp_path) -> None:
+    raw_dir = tmp_path / "raw"
+    blocked = FILES[0]
+    (raw_dir / blocked.name).mkdir(parents=True)  # a folder where the file should go
+
+    with pytest.raises(fetch.FetchError) as error:
+        fetch.fetch_all(raw_dir, tmp_path / "public", FILES, FakeDownload())
+
+    assert f"could not write {raw_dir / blocked.name}" in str(error.value)
+    assert not (raw_dir / f"{blocked.name}.part").exists()
 
 
 # --- Criterion: without network access the command fails with a readable message ---
@@ -178,8 +222,10 @@ def test_without_network_the_command_prints_a_message_not_a_traceback(
         TimeoutError("timed out"),
         ConnectionResetError("connection reset by peer"),
         urllib.error.HTTPError("https://example.invalid", 404, "Not Found", {}, None),
+        http.client.BadStatusLine("NOT-HTTP garbage"),
+        UnicodeError("label empty or too long"),  # a proxy address such as http://a..b:8080
     ],
-    ids=["no route", "timeout", "reset", "http 404"],
+    ids=["no route", "timeout", "reset", "http 404", "bad status line", "malformed proxy"],
 )
 def test_download_url_turns_network_errors_into_fetch_error(monkeypatch, problem) -> None:
     def failing_urlopen(*args, **kwargs):
@@ -202,6 +248,21 @@ def test_download_url_reads_at_most_the_given_number_of_bytes(monkeypatch) -> No
     assert fetch.download_url("https://example.invalid/file", 100_001) == b"x" * 100_001
 
 
+def test_a_response_cut_off_while_reading_becomes_fetch_error(monkeypatch) -> None:
+    class CutResponse(io.BytesIO):
+        """Ends like a chunked response whose connection drops in the middle."""
+
+        def read(self, size=-1):
+            raise http.client.IncompleteRead(b"")
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *args, **kwargs: CutResponse())
+
+    with pytest.raises(fetch.FetchError) as error:
+        fetch.download_url("https://example.invalid/file", 10)
+
+    assert "could not download https://example.invalid/file" in str(error.value)
+
+
 def test_the_command_prints_one_line_per_file(tmp_path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("DEVTEAM_RAW_DATA_DIR", str(tmp_path / "raw"))
 
@@ -211,6 +272,20 @@ def test_the_command_prints_one_line_per_file(tmp_path, monkeypatch, capsys) -> 
     assert exit_code == 0
     for file in FILES:
         assert f"{file.name}: downloaded, checksum ok" in output
+
+
+def test_an_invalid_setting_gives_a_message_not_a_traceback(tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("DEVTEAM_RAW_DATA_DIR", str(tmp_path / "raw"))
+    monkeypatch.setenv("DEVTEAM_TOKEN_CAP_PER_RUN", "0")  # unrelated to data, still invalid
+    download = FakeDownload()
+
+    exit_code = fetch.main(FILES, download)
+
+    error_output = capsys.readouterr().err
+    assert exit_code == 1
+    assert error_output.startswith("devteam data fetch: error: invalid setting")
+    assert "token_cap_per_run" in error_output
+    assert download.urls == []
 
 
 # --- Criterion: `git status` shows no data files after the command ---
@@ -229,14 +304,55 @@ def test_raw_files_are_gitignored() -> None:
         assert result.returncode == 0, f"{path} is not gitignored"
 
 
-def test_a_raw_folder_inside_the_repo_but_outside_data_is_refused() -> None:
-    folder = REPO_ROOT / "not-ignored-raw"
+def test_a_raw_folder_inside_the_repo_but_outside_data_is_refused(tmp_path, monkeypatch) -> None:
+    # A made-up repository root, so that a broken guard cannot create a folder in the real one.
+    monkeypatch.setattr(fetch, "REPO_ROOT", tmp_path)
+    folder = tmp_path / "not-ignored-raw"
+    download = FakeDownload()
 
     with pytest.raises(fetch.FetchError) as error:
-        fetch.fetch_all(folder, FILES, FakeDownload())
+        fetch.fetch_all(folder, tmp_path / "public", FILES, download)
 
     assert "not under data/" in str(error.value)
     assert not folder.exists()
+    assert download.urls == []
+
+
+def test_the_command_refuses_a_raw_folder_that_git_could_commit(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    monkeypatch.setattr(fetch, "REPO_ROOT", tmp_path)  # a made-up repository root
+    folder = tmp_path / "not-ignored-raw"
+    monkeypatch.setenv("DEVTEAM_RAW_DATA_DIR", str(folder))
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)  # in case the guard breaks
+
+    exit_code = cli.main(["data", "fetch"])
+
+    error_output = capsys.readouterr().err
+    assert exit_code == 1
+    assert "is inside the repository but not under data/" in error_output
+    assert not folder.exists()
+
+
+@pytest.mark.parametrize("inside", ["public", "public/raw"], ids=["same folder", "below it"])
+def test_the_command_refuses_a_raw_folder_inside_the_public_data_folder(
+    tmp_path, monkeypatch, capsys, inside
+) -> None:
+    monkeypatch.setenv("DEVTEAM_PUBLIC_DATA_DIR", str(tmp_path / "public"))
+    folder = tmp_path / inside
+    monkeypatch.setenv("DEVTEAM_RAW_DATA_DIR", str(folder))
+    download = FakeDownload()
+
+    exit_code = fetch.main(FILES, download)
+
+    assert exit_code == 1
+    assert "inside the public data folder" in capsys.readouterr().err
+    assert not folder.exists()
+    assert download.urls == []
+
+
+def test_a_raw_folder_next_to_the_public_data_folder_is_accepted(tmp_path) -> None:
+    fetch.check_apart_from_public(tmp_path / "raw", tmp_path / "public")
 
 
 @pytest.mark.parametrize("inside", ["data/raw", "data", "data/raw/nested"])
