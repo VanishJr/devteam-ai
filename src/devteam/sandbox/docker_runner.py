@@ -6,5 +6,356 @@ capabilities dropped, non-root user. Docker has no run-time limit of its own, so
 stops the container at the wall-clock limit. The test that was running is recorded as a
 timeout and later tests as not run.
 
+How one execution works:
+
+1. `docker run` starts a new container from the sandbox image (folder `image/`) with every
+   limit as a flag, and the code and tests are sent to its runner on stdin.
+2. The runner prints one JSON line per event: loaded, one result per finished test, done.
+3. The host waits at most `timeout_s`, then kills the container. It also kills it when the
+   event stream grows far beyond the output limit.
+4. `docker inspect` tells whether the kernel stopped it for memory; then the container is
+   removed, whatever happened.
+5. `build_report` turns the events and the way the execution ended into an
+   ExecutionReport: one result per test, in order.
+
+The image is built with `docker build --tag devteam-sandbox:1 src/devteam/sandbox/image`.
+
 Requirements (docs/requirements.md): N1, N2, E4.
 """
+
+import json
+import subprocess
+import threading
+import time
+import uuid
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import IO
+
+from devteam.domain.models import EndReason, ExecutionReport, TestCase, TestResult
+from devteam.sandbox.base import SandboxLimits
+
+IMAGE_DIR = Path(__file__).parent / "image"  # Dockerfile and runner.py
+DEFAULT_IMAGE = "devteam-sandbox:1"  # raise the number when the image changes
+CONTAINER_LABEL = "devteam.sandbox"  # every sandbox container carries it, for cleanup checks
+SANDBOX_USER = "10001:10001"  # the non-root user created in the Dockerfile
+DOCKER_CALL_TIMEOUT_S = 30  # for docker kill, inspect, rm and image inspect
+# The event stream escapes every non-ASCII character, so it can be several times longer
+# than the output it carries. Far beyond this, the runner is not in control any more.
+STREAM_FACTOR = 8
+STREAM_EXTRA_BYTES = 1024 * 1024
+STDERR_LIMIT_BYTES = 64 * 1024
+
+
+class SandboxUnavailable(RuntimeError):
+    """Docker or the sandbox image cannot be used: a setup problem, not a result of the code."""
+
+
+def docker_run_command(docker: str, name: str, image: str, limits: SandboxLimits) -> list[str]:
+    """Return the `docker run` command line of one execution, with every limit as a flag."""
+    return [
+        docker,
+        "run",
+        f"--name={name}",
+        f"--label={CONTAINER_LABEL}=1",
+        "--interactive",  # the code and tests arrive on stdin
+        "--pull=never",  # a missing image is a setup error, not a slow download
+        "--init",  # a tiny init process: every process ends when the runner ends
+        "--network=none",
+        "--read-only",
+        f"--tmpfs=/scratch:rw,nosuid,nodev,noexec,size={limits.scratch_mb}m,mode=1777",
+        "--ipc=none",  # no /dev/shm, so /scratch is the only writable place
+        f"--memory={limits.memory_mb}m",
+        f"--memory-swap={limits.memory_mb}m",  # equal to --memory: swap is disabled
+        f"--cpus={limits.cpus}",
+        f"--pids-limit={limits.pids}",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        f"--user={SANDBOX_USER}",
+        image,
+    ]
+
+
+def parse_events(stream: bytes) -> list[dict]:
+    """Read the runner's JSON lines. Stops at the first line that is not a JSON object."""
+    events = []
+    for line in stream.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            break  # a cut-off last line, or the stream is no longer the runner's
+        if not isinstance(event, dict):
+            break
+        events.append(event)
+    return events
+
+
+def _result_from_event(event: dict) -> TestResult | None:
+    """Turn a runner result event into a TestResult, or None if it is malformed."""
+    if event.get("outcome") not in ("pass", "fail", "error"):
+        return None
+    try:
+        return TestResult(
+            test_id=event["test_id"],
+            outcome=event["outcome"],
+            message=event["message"],
+            stdout=event["stdout"],
+            truncated=event["truncated"],
+            duration_s=event["duration_s"],
+        )
+    except (KeyError, ValueError):
+        return None
+
+
+# Message for the test that was running when the execution was stopped from outside.
+_STOPPED_DURING_TEST = {
+    "timeout": "the time limit of {timeout_s:g} s was reached during this test",
+    "out_of_memory": "the memory limit was reached during this test",
+    "output_limit": "the output limit was passed during this test",
+    "crashed": "the sandbox process ended during this test (exit code {exit_code})",
+    "completed": "the runner reported no result for this test",
+}
+_STOPPED_DURING_LOAD = {
+    "timeout": "the code did not finish loading within the time limit of {timeout_s:g} s",
+    "out_of_memory": "the memory limit was reached while loading the code",
+    "output_limit": "the output limit was passed while loading the code",
+    "crashed": "the sandbox process ended while loading the code (exit code {exit_code})",
+    "completed": "the runner did not report whether the code loaded",
+}
+
+
+def build_report(
+    tests: Sequence[TestCase],
+    events: Sequence[dict],
+    end_reason: EndReason,
+    *,
+    exit_code: int | None,
+    timeout_s: float,
+    duration_s: float,
+    image: str,
+) -> ExecutionReport:
+    """Combine the runner's events and the way the execution ended into a report.
+
+    Every test gets exactly one result, in the order of `tests`. A test without a result
+    event is the one that was running when the execution stopped, if the stop came from
+    outside (time, memory, a crash); every later test is `not_run`.
+    """
+    details = {"timeout_s": timeout_s, "exit_code": exit_code}
+    kinds = [event.get("event") for event in events]
+    reported = {}
+    for event in events:
+        if event.get("event") == "result" and (result := _result_from_event(event)):
+            reported.setdefault(result.test_id, result)
+
+    if "load_error" in kinds:
+        load_error = next(e for e in events if e.get("event") == "load_error").get("message")
+        load_error = str(load_error or "the code did not load")
+    elif "loaded" not in kinds:
+        load_error = _STOPPED_DURING_LOAD[end_reason].format(**details)
+    else:
+        load_error = None
+
+    # The runner stops by itself after a test passes the output limit; that test has its
+    # result already. Any other early end was imposed on the running test from outside.
+    stopped_from_outside = "output_limit" not in kinds and "done" not in kinds
+    results = []
+    running_seen = False
+    for test in tests:
+        if load_error is None and test.test_id in reported:
+            results.append(reported[test.test_id])
+            continue
+        if load_error is None and stopped_from_outside and not running_seen:
+            running_seen = True
+            outcome = "timeout" if end_reason == "timeout" else "error"
+            message = _STOPPED_DURING_TEST[end_reason].format(**details)
+            truncated = end_reason == "output_limit"
+        else:
+            outcome, message, truncated = "not_run", "", False
+        results.append(
+            TestResult(
+                test_id=test.test_id,
+                outcome=outcome,
+                message=message,
+                stdout="",
+                truncated=truncated,
+                duration_s=0,
+            )
+        )
+    return ExecutionReport(
+        load_error=load_error,
+        results=results,
+        end_reason=end_reason,
+        duration_s=duration_s,
+        image=image,
+    )
+
+
+class _StreamReader(threading.Thread):
+    """Reads a pipe to its end in the background and keeps at most `limit` bytes.
+
+    When more arrives, `on_overflow` is called once and the rest is read and dropped, so
+    that the writer never blocks.
+    """
+
+    def __init__(
+        self, pipe: IO[bytes], limit: int, on_overflow: Callable[[], None] | None = None
+    ) -> None:
+        super().__init__(daemon=True)
+        self.pipe = pipe
+        self.limit = limit
+        self.on_overflow = on_overflow
+        self.data = bytearray()
+        self.overflowed = False
+
+    def run(self) -> None:
+        while chunk := self.pipe.read1(64 * 1024):
+            if self.overflowed:
+                continue
+            room = self.limit - len(self.data)
+            self.data += chunk[:room]
+            if len(chunk) > room:
+                self.overflowed = True
+                if self.on_overflow is not None:
+                    self.on_overflow()
+
+
+def _feed(pipe: IO[bytes], payload: bytes) -> None:
+    """Write the request to the container's stdin and close it."""
+    try:
+        pipe.write(payload)
+        pipe.close()
+    except OSError:
+        pass  # the container ended before reading everything; the report says why
+
+
+class DockerSandbox:
+    """Implements the `Sandbox` protocol with one new Docker container per execution."""
+
+    def __init__(self, image: str = DEFAULT_IMAGE, docker: str = "docker") -> None:
+        """Use the image `image` (a tag) and the Docker command line program `docker`."""
+        self.image = image
+        self.docker = docker
+        self._image_ref: str | None = None
+
+    def execute(
+        self, code: str, tests: Sequence[TestCase], limits: SandboxLimits
+    ) -> ExecutionReport:
+        """Load `code` in a new container, run `tests` in order and report each result.
+
+        Raises SandboxUnavailable when Docker or the image cannot be used.
+        """
+        tests = list(tests)
+        image_ref = self.image_ref()
+        name = f"devteam-sandbox-{uuid.uuid4().hex[:12]}"
+        payload = json.dumps(
+            {
+                "code": code,
+                "tests": [test.model_dump() for test in tests],
+                "output_limit_bytes": limits.output_mb * 1024 * 1024,
+            }
+        ).encode("utf-8")
+
+        started = time.monotonic()
+        process = self._start(docker_run_command(self.docker, name, self.image, limits))
+        stream = _StreamReader(
+            process.stdout,
+            limit=STREAM_FACTOR * limits.output_mb * 1024 * 1024 + STREAM_EXTRA_BYTES,
+            on_overflow=lambda: self._docker("kill", name),
+        )
+        errors = _StreamReader(process.stderr, limit=STDERR_LIMIT_BYTES)
+        feeder = threading.Thread(target=_feed, args=(process.stdin, payload), daemon=True)
+        for thread in (stream, errors, feeder):
+            thread.start()
+
+        timed_out = False
+        try:
+            try:
+                process.wait(timeout=limits.timeout_s)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                self._docker("kill", name)
+                try:
+                    process.wait(timeout=DOCKER_CALL_TIMEOUT_S)
+                except subprocess.TimeoutExpired:
+                    process.kill()  # the docker client itself hangs
+                    process.wait()
+            duration_s = time.monotonic() - started
+            stream.join(DOCKER_CALL_TIMEOUT_S)
+            errors.join(DOCKER_CALL_TIMEOUT_S)
+            state = self._container_state(name)
+        finally:
+            self._docker("rm", "--force", name)
+
+        if state is None:  # the container was never created
+            message = errors.data.decode("utf-8", "replace").strip()
+            raise SandboxUnavailable(f"docker could not start the sandbox: {message}")
+
+        events = parse_events(bytes(stream.data))
+        kinds = {event.get("event") for event in events}
+        end_reason: EndReason
+        if stream.overflowed or "output_limit" in kinds:
+            end_reason = "output_limit"
+        elif timed_out:
+            end_reason = "timeout"
+        elif state.get("OOMKilled"):
+            end_reason = "out_of_memory"
+        elif "done" in kinds:
+            end_reason = "completed"
+        else:
+            end_reason = "crashed"
+        return build_report(
+            tests,
+            events,
+            end_reason,
+            exit_code=state.get("ExitCode"),
+            timeout_s=limits.timeout_s,
+            duration_s=duration_s,
+            image=image_ref,
+        )
+
+    def image_ref(self) -> str:
+        """Return the image tag with its ID, for example `devteam-sandbox:1@sha256:...`."""
+        if self._image_ref is None:
+            result = self._docker("image", "inspect", "--format", "{{.Id}}", self.image)
+            if result is None or result.returncode != 0:
+                raise SandboxUnavailable(
+                    f"the sandbox image {self.image} was not found, or Docker is not running. "
+                    f"Start Docker, then build the image: "
+                    f"docker build --tag {self.image} src/devteam/sandbox/image"
+                )
+            self._image_ref = f"{self.image}@{result.stdout.strip()}"
+        return self._image_ref
+
+    def _start(self, command: list[str]) -> subprocess.Popen[bytes]:
+        """Start the `docker run` client process with pipes for stdin, stdout and stderr."""
+        try:
+            return subprocess.Popen(  # noqa: S603 - a fixed docker command, no shell
+                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            )
+        except FileNotFoundError:
+            raise SandboxUnavailable(
+                f"the {self.docker!r} command was not found. Install and start Docker."
+            ) from None
+
+    def _container_state(self, name: str) -> dict | None:
+        """Return Docker's state of the container (ExitCode, OOMKilled, ...), or None."""
+        result = self._docker("inspect", "--format", "{{json .State}}", name)
+        if result is None or result.returncode != 0:
+            return None
+        try:
+            return json.loads(result.stdout)
+        except ValueError:
+            return None
+
+    def _docker(self, *arguments: str) -> subprocess.CompletedProcess[str] | None:
+        """Run a short docker command. Returns None if it could not run or hung."""
+        try:
+            return subprocess.run(  # noqa: S603 - a fixed docker command, no shell
+                [self.docker, *arguments],
+                capture_output=True,
+                text=True,
+                timeout=DOCKER_CALL_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None

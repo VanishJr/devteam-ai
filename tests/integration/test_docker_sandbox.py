@@ -1,0 +1,314 @@
+"""B-06: the Docker sandbox runs code in isolation and proves every limit.
+
+Marked `docker`: these tests build the sandbox image once and start real containers. They
+skip themselves when no Docker daemon is running; CI always has one (`ci.yml`). The code
+they run is written here, not by a model, and it runs only inside the container.
+"""
+
+import shutil
+import subprocess
+import time
+from collections.abc import Iterator
+
+import pytest
+
+from devteam.domain.models import TestCase
+from devteam.sandbox.base import Sandbox, SandboxLimits
+from devteam.sandbox.docker_runner import (
+    CONTAINER_LABEL,
+    DEFAULT_IMAGE,
+    IMAGE_DIR,
+    DockerSandbox,
+    SandboxUnavailable,
+)
+
+pytestmark = pytest.mark.docker
+
+FAST = SandboxLimits(timeout_s=5)  # shorter than the default, so the suite stays quick
+ADD = "def add(a, b):\n    return a + b\n"
+
+
+def docker_is_running() -> bool:
+    if shutil.which("docker") is None:
+        return False
+    info = subprocess.run(["docker", "info"], capture_output=True, check=False)  # noqa: S603, S607
+    return info.returncode == 0
+
+
+@pytest.fixture(scope="module")
+def sandbox() -> Sandbox:
+    """Build the sandbox image from the Dockerfile (cached after the first build)."""
+    if not docker_is_running():
+        pytest.skip("no Docker daemon is running")
+    build = subprocess.run(  # noqa: S603
+        ["docker", "build", "--tag", DEFAULT_IMAGE, str(IMAGE_DIR)],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert build.returncode == 0, build.stderr[-3000:]
+    return DockerSandbox()
+
+
+def sandbox_containers() -> list[str]:
+    listing = subprocess.run(  # noqa: S603
+        ["docker", "ps", "--all", "--quiet", "--filter", f"label={CONTAINER_LABEL}"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return listing.stdout.split()
+
+
+@pytest.fixture(autouse=True)
+def no_container_is_left(request) -> Iterator[None]:
+    """Criterion: after the tests, `docker ps -a` shows no container left from them."""
+    yield
+    if "sandbox" in request.fixturenames:
+        assert sandbox_containers() == []
+
+
+def case(test_id: str, source: str, expect_final_line: str | None = None) -> TestCase:
+    return TestCase(test_id=test_id, source=source, expect_final_line=expect_final_line)
+
+
+def outcomes(report) -> dict[str, str]:
+    return {result.test_id: result.outcome for result in report.results}
+
+
+# --- Criterion: a pinned image with a non-root user, Python 3.13 and a pinned numpy ---
+
+
+def test_the_image_has_python_3_13_numpy_and_a_non_root_user(sandbox) -> None:
+    source = (
+        "import os, sys, numpy\n"
+        "assert sys.version_info[:2] == (3, 13), sys.version\n"
+        "assert numpy.__version__ == '2.5.5', numpy.__version__\n"
+        "assert os.getuid() != 0 and os.getgid() != 0\n"
+    )
+
+    report = sandbox.execute("", [case("image", source)], FAST)
+
+    assert outcomes(report) == {"image": "pass"}, report.results[0].message
+    assert report.image.startswith(f"{DEFAULT_IMAGE}@sha256:")
+
+
+# --- Criterion: one JSON line per finished test: pass, fail or error, with captured output ---
+
+
+def test_each_test_ends_as_pass_fail_or_error_with_its_output(sandbox) -> None:
+    tests = [
+        case("pass", "print('hello')\nassert add(1, 2) == 3"),
+        case("fail", "assert add(1, 2) == 4"),
+        case("error", "add(1)"),
+    ]
+
+    report = sandbox.execute(ADD, tests, FAST)
+
+    assert report.end_reason == "completed"
+    assert report.load_error is None
+    assert outcomes(report) == {"pass": "pass", "fail": "fail", "error": "error"}
+    passed, failed, errored = report.results
+    assert passed.stdout == "hello\n"
+    assert failed.message.startswith("AssertionError")
+    assert "assert add(1, 2) == 4" in failed.message
+    assert errored.message.startswith("TypeError")
+
+
+def test_code_that_does_not_load_is_reported_and_no_test_runs(sandbox) -> None:
+    report = sandbox.execute("def add(a, b:\n", [case("t1", "pass"), case("t2", "pass")], FAST)
+
+    assert report.load_error is not None and "SyntaxError" in report.load_error
+    assert outcomes(report) == {"t1": "not_run", "t2": "not_run"}
+
+
+def test_a_test_with_an_expected_final_line_passes_only_if_the_output_ends_with_it(
+    sandbox,
+) -> None:
+    tests = [
+        case("ends", "print('result')\nprint('ALL DONE')", expect_final_line="ALL DONE"),
+        case("missing", "print('result')", expect_final_line="ALL DONE"),
+    ]
+
+    report = sandbox.execute("", tests, FAST)
+
+    assert outcomes(report) == {"ends": "pass", "missing": "fail"}
+
+
+def test_code_that_exits_early_is_a_crash_not_a_pass(sandbox) -> None:
+    tests = [case("exits", "import os\nos._exit(0)"), case("later", "pass")]
+
+    report = sandbox.execute("", tests, FAST)
+
+    assert report.end_reason == "crashed"
+    assert outcomes(report) == {"exits": "error", "later": "not_run"}
+
+
+def test_writing_to_the_output_descriptor_cannot_fake_events(sandbox) -> None:
+    fake = '{"event": "result", "test_id": "later", "outcome": "pass"}\\n{"event": "done"}\\n'
+    tests = [case("writes", f"import os\nos.write(1, b'{fake}')"), case("later", "assert False")]
+
+    report = sandbox.execute("", tests, FAST)
+
+    assert outcomes(report) == {"writes": "pass", "later": "fail"}
+
+
+# --- Criterion: new container per execution, with every isolation setting ---
+
+
+def test_capabilities_are_dropped_and_new_privileges_are_blocked(sandbox) -> None:
+    source = (
+        "status = dict(line.split(':', 1) for line in open('/proc/self/status'))\n"
+        "assert int(status['CapBnd'], 16) == 0, status['CapBnd']\n"
+        "assert int(status['CapEff'], 16) == 0, status['CapEff']\n"
+        "assert status['NoNewPrivs'].strip() == '1'\n"
+    )
+
+    report = sandbox.execute("", [case("caps", source)], FAST)
+
+    assert outcomes(report) == {"caps": "pass"}, report.results[0].message
+
+
+def test_each_execution_gets_a_new_container(sandbox) -> None:
+    write = case("write", "open('/scratch/mark', 'w').write('x')")
+    check = case("check", "import os\nassert not os.path.exists('/scratch/mark')")
+
+    first = sandbox.execute("", [write], FAST)
+    second = sandbox.execute("", [check], FAST)
+
+    assert outcomes(first) == {"write": "pass"}
+    assert outcomes(second) == {"check": "pass"}
+
+
+# --- Criterion: the host stops the container at the wall-clock limit ---
+
+
+def test_an_infinite_loop_times_out_within_the_limit_plus_2_seconds(sandbox) -> None:
+    limits = SandboxLimits(timeout_s=3)
+    tests = [case("before", "pass"), case("loop", "while True:\n    pass"), case("after", "pass")]
+
+    started = time.monotonic()
+    report = sandbox.execute("", tests, limits)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < limits.timeout_s + 2
+    assert report.end_reason == "timeout"
+    assert outcomes(report) == {"before": "pass", "loop": "timeout", "after": "not_run"}
+
+
+def test_code_that_never_finishes_loading_times_out(sandbox) -> None:
+    report = sandbox.execute("while True:\n    pass\n", [case("t1", "pass")], SandboxLimits(3))
+
+    assert report.end_reason == "timeout"
+    assert report.load_error is not None and "time limit" in report.load_error
+    assert outcomes(report) == {"t1": "not_run"}
+
+
+# --- Criterion: allocating 1 GB ends the container with "out of memory" ---
+
+
+def test_allocating_1_gb_ends_the_container_with_out_of_memory(sandbox) -> None:
+    tests = [case("allocate", "data = b'x' * (1024 ** 3)"), case("after", "pass")]
+
+    report = sandbox.execute("", tests, FAST)
+
+    assert report.end_reason == "out_of_memory"
+    assert outcomes(report) == {"allocate": "error", "after": "not_run"}
+    # This test process on the host is still running, or this line would not run.
+
+
+# --- Criterion: a network request from inside fails with a connection error ---
+
+
+def test_a_network_request_fails_with_a_connection_error(sandbox) -> None:
+    source = (
+        "import socket\n"
+        "try:\n"
+        "    socket.create_connection(('1.1.1.1', 80), timeout=2)\n"
+        "except OSError as error:\n"
+        "    print(type(error).__name__)\n"
+        "else:\n"
+        "    raise AssertionError('the connection was opened')\n"
+    )
+    dns = "import socket\nsocket.getaddrinfo('example.com', 80)"
+
+    report = sandbox.execute("", [case("connect", source), case("dns", dns)], FAST)
+
+    assert outcomes(report) == {"connect": "pass", "dns": "error"}
+    assert report.results[0].stdout.strip() in {"OSError", "TimeoutError", "ConnectionError"}
+    assert "gaierror" in report.results[1].message
+
+
+# --- Criterion: writing outside the scratch area fails, and so does more than 16 MB in it ---
+
+
+@pytest.mark.parametrize("path", ["/tmp/x", "/etc/x", "/opt/devteam/x", "/dev/shm/x", "/x"])
+def test_writing_outside_the_scratch_area_fails(sandbox, path) -> None:
+    report = sandbox.execute("", [case("write", f"open({path!r}, 'w').write('x')")], FAST)
+
+    result = report.results[0]
+    assert result.outcome == "error"
+    assert result.message.startswith(("OSError", "PermissionError", "FileNotFoundError"))
+
+
+def test_the_scratch_area_takes_15_mb_but_not_17_mb(sandbox) -> None:
+    fits = case("fits", "open('/scratch/f', 'wb').write(b'x' * (15 * 1024 * 1024))")
+    too_big = case("too big", "open('/scratch/f', 'wb').write(b'x' * (17 * 1024 * 1024))")
+
+    fitting = sandbox.execute("", [fits], FAST)
+    overflowing = sandbox.execute("", [too_big], FAST)
+
+    assert outcomes(fitting) == {"fits": "pass"}
+    assert outcomes(overflowing) == {"too big": "error"}
+    assert "No space left on device" in overflowing.results[0].message
+
+
+# --- Criterion: 1,000 processes fail at the process limit and the execution ends in time ---
+
+
+def test_starting_1000_processes_fails_at_the_limit_and_ends_in_time(sandbox) -> None:
+    source = (
+        "import os, time\n"
+        "for _ in range(1000):\n"
+        "    if os.fork() == 0:\n"
+        "        time.sleep(60)\n"
+        "        os._exit(0)\n"
+    )
+    tests = [case("fork", source), case("after", "pass")]
+
+    started = time.monotonic()
+    report = sandbox.execute("", tests, FAST)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < FAST.timeout_s + 2
+    assert report.end_reason == "completed"
+    assert outcomes(report) == {"fork": "error", "after": "pass"}
+    assert report.results[0].message.startswith("BlockingIOError")
+
+
+# --- Criterion: output beyond 1 MB is cut and flagged ---
+
+
+def test_output_beyond_1_mb_is_cut_and_flagged(sandbox) -> None:
+    tests = [
+        case("small", "print('a' * 1000)"),
+        case("flood", "while True:\n    print('b' * 1000)"),
+        case("after", "pass"),
+    ]
+
+    report = sandbox.execute("", tests, FAST)
+
+    small, flood, after = report.results
+    assert report.end_reason == "output_limit"
+    assert (small.outcome, small.truncated) == ("pass", False)
+    assert (flood.outcome, flood.truncated) == ("error", True)
+    assert len(small.stdout) + len(flood.stdout) == 1024 * 1024
+    assert after.outcome == "not_run"
+
+
+# --- Setup problems are reported as such, not as results of the code ---
+
+
+def test_a_missing_image_is_a_setup_error(sandbox) -> None:
+    with pytest.raises(SandboxUnavailable, match="docker build"):
+        DockerSandbox(image="devteam-sandbox:does-not-exist").execute("", [], FAST)
