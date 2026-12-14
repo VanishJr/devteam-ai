@@ -60,7 +60,9 @@ def cmd_data_fetch(args: argparse.Namespace) -> int:
 
 def cmd_data_split(args: argparse.Namespace) -> int:
     """Write public and hidden records to separate folders."""
-    return _not_implemented("data split", "B-05")
+    from devteam.benchmark import split
+
+    return split.main(with_signatures=not args.no_signatures)
 
 
 def cmd_data_freeze(args: argparse.Namespace) -> int:
@@ -110,7 +112,12 @@ def build_parser() -> argparse.ArgumentParser:
     data = commands.add_parser("data", help="fetch, split and freeze benchmark data")
     data_commands = data.add_subparsers(metavar="COMMAND", required=True)
     _register(data_commands, "fetch", cmd_data_fetch, "download MBPP and MBPP+")
-    _register(data_commands, "split", cmd_data_split, "write public and hidden records")
+    split = _register(data_commands, "split", cmd_data_split, "write public and hidden records")
+    split.add_argument(
+        "--no-signatures",
+        action="store_true",
+        help="leave the function signature out of the public records (fallback)",
+    )
     _register(data_commands, "freeze", cmd_data_freeze, "freeze the task lists")
 
     _register(commands, "preflight", cmd_preflight, "check the reference solutions")
