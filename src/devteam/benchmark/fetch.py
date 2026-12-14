@@ -8,12 +8,15 @@ downloaded again.
 The raw folder holds hidden tests and reference solutions. By default it is `data/raw/`,
 inside the gitignored `data/` folder, and nothing downloaded is ever committed (AGENTS.md
 rules 1 and 2). Only the data and scoring commands read it: run-time code has no setting
-for it.
+for it. The command refuses a raw folder that git could commit or that lies inside the
+public data folder, which run-time code reads.
 
 Requirements (docs/requirements.md): D1, D3.
 """
 
+import contextlib
 import hashlib
+import http.client
 import sys
 import urllib.error
 import urllib.request
@@ -21,10 +24,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from devteam.config import REPO_ROOT
+from devteam.config import REPO_ROOT, Settings
 
 DOWNLOAD_TIMEOUT_S = 60  # per network operation, not for the whole download
 CHUNK_BYTES = 64 * 1024
@@ -110,15 +113,27 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def check_outside_git(raw_dir: Path, repo_root: Path = REPO_ROOT) -> None:
+def check_outside_git(raw_dir: Path) -> None:
     """Refuse a raw folder inside the repository that is not under the gitignored `data/`."""
     folder = raw_dir.resolve()
-    root = repo_root.resolve()
+    root = REPO_ROOT.resolve()
     if folder.is_relative_to(root) and not folder.is_relative_to(root / "data"):
         raise FetchError(
             f"the raw data folder {folder} is inside the repository but not under data/, so "
             "git could commit the downloaded files. Set DEVTEAM_RAW_DATA_DIR to a folder under "
             "data/ (the default is data/raw) or outside the repository."
+        )
+
+
+def check_apart_from_public(raw_dir: Path, public_dir: Path) -> None:
+    """Refuse a raw folder that is the public data folder or lies inside it."""
+    folder = raw_dir.resolve()
+    public = public_dir.resolve()
+    if folder.is_relative_to(public):
+        raise FetchError(
+            f"the raw data folder {folder} lies inside the public data folder {public}, which "
+            "run-time code reads, so hidden tests would reach the agents. Set "
+            "DEVTEAM_RAW_DATA_DIR to a separate folder (the default is data/raw)."
         )
 
 
@@ -138,7 +153,9 @@ def download_url(url: str, max_bytes: int) -> bytes:
             return b"".join(chunks)
     except urllib.error.HTTPError as error:  # before URLError: it is a subclass of it
         raise FetchError(f"{url} answered HTTP {error.code} {error.reason}") from None
-    except (urllib.error.URLError, OSError) as error:  # no network, DNS, timeout, reset
+    # No network, DNS, timeout, reset (OSError); a cut or malformed response (HTTPException);
+    # a malformed proxy or redirect address (ValueError, UnicodeError among them).
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as error:
         reason = error.reason if isinstance(error, urllib.error.URLError) else error
         raise FetchError(
             f"could not download {url}: {reason}. Check the internet connection (and the "
@@ -150,9 +167,14 @@ def check_content(file: RawFile, data: bytes) -> None:
     """Fail unless `data` has exactly the recorded size and checksum of `file`."""
     if len(data) == file.size and sha256_hex(data) == file.sha256:
         return
+    # Only size + 1 bytes are read, so the checksum of a longer file is unknown.
+    if len(data) > file.size:
+        got = f"more than {file.size} bytes"
+    else:
+        got = f"{len(data)} bytes with SHA-256 {sha256_hex(data)}"
     raise FetchError(
         f"{file.name}: checksum mismatch, nothing was saved. Expected {file.size} bytes "
-        f"with SHA-256 {file.sha256}, got {len(data)} bytes with SHA-256 {sha256_hex(data)}. "
+        f"with SHA-256 {file.sha256}, got {got}. "
         "The download was damaged or the source changed. Run the command again; if it "
         "fails the same way, tell the data lead instead of changing the pinned values."
     )
@@ -161,7 +183,11 @@ def check_content(file: RawFile, data: bytes) -> None:
 def fetch_one(raw_dir: Path, file: RawFile, download: Download) -> FetchResult:
     """Make sure `file` is in `raw_dir` with the right checksum, downloading it if needed."""
     path = raw_dir / file.name
-    if path.is_file() and sha256_hex(path.read_bytes()) == file.sha256:
+    try:
+        present = path.is_file() and sha256_hex(path.read_bytes()) == file.sha256
+    except OSError as error:
+        raise FetchError(f"could not read {path}: {error}") from None
+    if present:
         return FetchResult(file=file, path=path, downloaded=False)
 
     # One byte more than expected, so that a longer file is caught as a mismatch.
@@ -169,19 +195,22 @@ def fetch_one(raw_dir: Path, file: RawFile, download: Download) -> FetchResult:
     check_content(file, data)
 
     # Write next to the target and rename: a cut-off write never leaves a half file
-    # under the real name.
+    # under the real name. A failed write or rename removes the partial file.
     partial = path.with_name(path.name + ".part")
     try:
         partial.write_bytes(data)
         partial.replace(path)
     except OSError as error:
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
         raise FetchError(f"could not write {path}: {error}") from None
     return FetchResult(file=file, path=path, downloaded=True)
 
 
-def prepare_raw_dir(raw_dir: Path) -> None:
-    """Check that `raw_dir` stays out of git, then create it if needed."""
+def prepare_raw_dir(raw_dir: Path, public_dir: Path) -> None:
+    """Check that `raw_dir` stays out of git and out of `public_dir`, then create it."""
     check_outside_git(raw_dir)
+    check_apart_from_public(raw_dir, public_dir)
     try:
         raw_dir.mkdir(parents=True, exist_ok=True)
     except OSError as error:
@@ -189,10 +218,13 @@ def prepare_raw_dir(raw_dir: Path) -> None:
 
 
 def fetch_all(
-    raw_dir: Path, files: Sequence[RawFile] = RAW_FILES, download: Download = download_url
+    raw_dir: Path,
+    public_dir: Path,
+    files: Sequence[RawFile] = RAW_FILES,
+    download: Download = download_url,
 ) -> list[FetchResult]:
     """Fetch every file into `raw_dir`, in order. Stops at the first error."""
-    prepare_raw_dir(raw_dir)
+    prepare_raw_dir(raw_dir, public_dir)
     return [fetch_one(raw_dir, file, download) for file in files]
 
 
@@ -201,16 +233,23 @@ def main(files: Sequence[RawFile] = RAW_FILES, download: Download = download_url
 
     The parameters exist for tests; the command uses the defaults.
     """
-    raw_dir = RawDataSettings().raw_data_dir
+    try:
+        raw_dir = RawDataSettings().raw_data_dir
+        public_dir = Settings().public_data_dir
+    except ValidationError as error:
+        print(
+            f"devteam data fetch: error: invalid setting in .env or the environment: {error}",
+            file=sys.stderr,
+        )
+        return 1
     print(f"Fetching MBPP-sanitized and MBPP+ into {raw_dir}", flush=True)
     try:
-        prepare_raw_dir(raw_dir)
-        for file in files:  # one line per file as soon as it is done
-            result = fetch_one(raw_dir, file, download)
-            status = "downloaded" if result.downloaded else "already present"
-            print(f"  {file.name}: {status}, checksum ok", flush=True)
+        results = fetch_all(raw_dir, public_dir, files, download)
     except FetchError as error:
         print(f"devteam data fetch: error: {error}", file=sys.stderr)
         return 1
-    print("Done. The raw data is gitignored: never commit it or paste it anywhere.")
+    for result in results:
+        status = "downloaded" if result.downloaded else "already present"
+        print(f"  {result.file.name}: {status}, checksum ok")
+    print("Done. The raw data holds hidden tests: never commit it or paste it anywhere.")
     return 0
