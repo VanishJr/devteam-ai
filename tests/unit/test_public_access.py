@@ -54,6 +54,16 @@ def test_an_invalid_public_record_is_refused_without_its_content(public_folder) 
     assert "made_up_hidden" not in str(caught.value)  # its content is not
 
 
+def test_a_public_record_that_is_not_utf8_is_refused_without_its_content(public_folder) -> None:
+    (public_folder / "2.json").write_bytes(b'{"task_id": 2, "text": "made-up hidden \xff"}')
+
+    with pytest.raises(ValueError, match="not UTF-8 text") as caught:
+        public.load_public_task(2)
+
+    assert "made-up hidden" not in str(caught.value)
+    assert "made-up hidden" not in repr(caught.value)
+
+
 class IntThatFormatsAsAPath(int):
     def __format__(self, spec: str) -> str:
         return "../hidden/2"
