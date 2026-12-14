@@ -18,6 +18,7 @@ status lives in GitHub issues and in the header line of each backlog item, not h
 |---|---|
 | 2026-11-29 | Proposal, protocol, requirements, backlog and an empty package skeleton are on `main`. Every module is a stub with a docstring. |
 | 2026-12-04 | All three members have access to the repository. No backlog item is started. This plan is added. |
+| 2026-12-14 | The repository is public. GitHub enforces the rules for `main` (section 7). |
 
 v0.1 is due on **2026-12-13**. That leaves nine days for 21 items, so the three areas run in
 parallel from day one. Parallel work only fits together if the interfaces are fixed first:
@@ -351,6 +352,24 @@ What a reviewer checks, in this order:
 
 If a pull request fails 1 or 2, send it back without reading further. Merge with "Rebase and
 merge" only, after CI is green. The author merges.
+
+### What GitHub enforces
+
+The repository is public since 2026-12-14, so GitHub can enforce part of these rules. Two rulesets
+protect `main`:
+
+- **Pull request with one review.** Every change reaches `main` through a pull request with one
+  approving review from a member with write access. The author's own approval does not count, and
+  only "Rebase and merge" is offered.
+- **Green CI, no force push.** The `checks` job of CI must pass before a merge, and `main` cannot
+  be force-pushed or deleted. Nobody can bypass this ruleset.
+
+Ivan, as repository owner, may merge a pull request without the approving review. GitHub lets the
+repository admin bypass the first ruleset through a pull request, never by a direct push to
+`main`.
+
+GitHub does not know our areas, so it cannot tell which member has to review. Who reviews follows
+the table above. For a guarded path, CODEOWNERS (B-02) requests the other members as reviewers.
 
 ## 8. Keeping everyone informed
 
