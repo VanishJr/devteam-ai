@@ -22,6 +22,9 @@ SPLITS_DIR = REPO_ROOT / "splits"
 
 def load_public_task(task_id: int) -> PublicTask:
     """Return the public record of one benchmark task."""
+    # Checked before the path is built: a string like "../hidden/2" would leave the folder.
+    if not isinstance(task_id, int) or isinstance(task_id, bool) or task_id < 1:
+        raise ValueError("a task ID must be a whole number from 1 up")
     path = Settings().public_data_dir / f"{task_id}.json"
     try:
         text = path.read_text(encoding="utf-8")
