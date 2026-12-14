@@ -128,7 +128,7 @@ def read_sanitized(path: Path) -> dict[int, SanitizedTask]:
             for row in rows
         }
     except (KeyError, TypeError, ValueError) as error:
-        raise SplitError(f"{path.name} does not have the expected format: {error!r}") from None
+        raise format_error(path, error) from None
 
 
 def read_plus(path: Path) -> list[PlusTask]:
@@ -142,7 +142,12 @@ def read_plus(path: Path) -> list[PlusTask]:
             for row in rows
         ]
     except (KeyError, TypeError, ValueError, OSError) as error:
-        raise SplitError(f"{path.name} does not have the expected format: {error!r}") from None
+        raise format_error(path, error) from None
+
+
+def format_error(path: Path, error: Exception) -> SplitError:
+    """Name the file and the kind of error only: the error's own message can quote the data."""
+    return SplitError(f"{path.name} does not have the expected format ({type(error).__name__})")
 
 
 # --- Signatures ---
@@ -261,9 +266,8 @@ def split_records(
             excluded.append(Excluded(task.task_id, "the public record is not valid"))
             continue
         record_marker = marker()
-        public.append(public_task)
-        hidden.append(
-            HiddenRecord(
+        try:
+            hidden_record = HiddenRecord(
                 task_id=task.task_id,
                 entry_point=function.name,
                 marker=record_marker,
@@ -272,7 +276,11 @@ def split_records(
                 asserts=original.asserts,
                 plus_test=with_marker(record_marker, task.test_script),
             )
-        )
+        except ValidationError:  # its message would quote the hidden data
+            excluded.append(Excluded(task.task_id, "the hidden record is not valid"))
+            continue
+        public.append(public_task)
+        hidden.append(hidden_record)
     return SplitResult(public=public, hidden=hidden, excluded=excluded)
 
 
