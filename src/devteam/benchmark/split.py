@@ -118,17 +118,19 @@ def read_sanitized(path: Path) -> dict[int, SanitizedTask]:
     """Read MBPP-sanitized (a JSON list) into tasks by task ID."""
     try:
         rows = json.loads(path.read_text(encoding="utf-8"))
-        return {
-            int(row["task_id"]): SanitizedTask(
+        tasks = [
+            SanitizedTask(
                 task_id=int(row["task_id"]),
                 text=row["prompt"],
                 asserts=list(row["test_list"]),
                 test_imports=list(row["test_imports"]),
             )
             for row in rows
-        }
+        ]
     except (KeyError, TypeError, ValueError) as error:
         raise format_error(path, error) from None
+    refuse_repeated_ids(path, [task.task_id for task in tasks])
+    return {task.task_id: task for task in tasks}
 
 
 def read_plus(path: Path) -> list[PlusTask]:
@@ -137,17 +139,26 @@ def read_plus(path: Path) -> list[PlusTask]:
 
     try:
         rows = parquet.read_table(path, columns=["task_id", "code", "test"]).to_pylist()
-        return [
+        tasks = [
             PlusTask(task_id=int(row["task_id"]), reference=row["code"], test_script=row["test"])
             for row in rows
         ]
     except (KeyError, TypeError, ValueError, OSError) as error:
         raise format_error(path, error) from None
+    refuse_repeated_ids(path, [task.task_id for task in tasks])
+    return tasks
 
 
 def format_error(path: Path, error: Exception) -> SplitError:
     """Name the file and the kind of error only: the error's own message can quote the data."""
     return SplitError(f"{path.name} does not have the expected format ({type(error).__name__})")
+
+
+def refuse_repeated_ids(path: Path, task_ids: Iterable[int]) -> None:
+    """Refuse a raw file that has a task more than once; one task is one record per folder."""
+    repeated = sorted(task_id for task_id, count in Counter(task_ids).items() if count > 1)
+    if repeated:
+        raise SplitError(f"{path.name} holds these task IDs more than once: {repeated[:5]}")
 
 
 # --- Signatures ---
