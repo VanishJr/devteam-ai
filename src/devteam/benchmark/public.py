@@ -12,6 +12,8 @@ Requirements (docs/requirements.md): N4.
 
 from typing import Literal
 
+from pydantic import ValidationError
+
 from devteam.config import REPO_ROOT, Settings
 from devteam.domain.models import PublicTask
 
@@ -22,8 +24,9 @@ SPLITS_DIR = REPO_ROOT / "splits"
 
 def load_public_task(task_id: int) -> PublicTask:
     """Return the public record of one benchmark task."""
-    # Checked before the path is built: a string like "../hidden/2" would leave the folder.
-    if not isinstance(task_id, int) or isinstance(task_id, bool) or task_id < 1:
+    # Checked before the path is built: a string like "../hidden/2", or a subclass of int
+    # that formats itself like one, would leave the folder. bool is a subclass of int too.
+    if type(task_id) is not int or task_id < 1:
         raise ValueError("a task ID must be a whole number from 1 up")
     path = Settings().public_data_dir / f"{task_id}.json"
     try:
@@ -33,7 +36,17 @@ def load_public_task(task_id: int) -> PublicTask:
             f"no public record for task {task_id} in {path.parent}. Run `uv run devteam data "
             "fetch` and `uv run devteam data split` first."
         ) from None
-    task = PublicTask.model_validate_json(text)
+    try:
+        task = PublicTask.model_validate_json(text)
+    except ValidationError as error:
+        # pydantic's message quotes the file. Name only the fields: if the setting points
+        # at the wrong folder, the file may hold tests or a solution.
+        fields = sorted(
+            {".".join(map(str, item["loc"])) or "(whole record)" for item in error.errors()}
+        )
+        raise ValueError(
+            f"{path.name} in {path.parent} is not a valid public record; check the fields {fields}"
+        ) from None
     if task.task_id != task_id:
         raise ValueError(f"{path.name} holds task {task.task_id}, not task {task_id}")
     return task
