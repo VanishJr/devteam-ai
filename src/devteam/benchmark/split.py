@@ -116,13 +116,21 @@ class SplitResult:
 # --- Reading the raw files ---
 
 
+def task_id_of(row: Mapping[str, object]) -> int:
+    """Return the task ID of a raw row. int() would also take "2", 2.9 and True."""
+    task_id = row["task_id"]
+    if type(task_id) is not int:
+        raise TypeError("a task ID is not a whole number")
+    return task_id
+
+
 def read_sanitized(path: Path) -> dict[int, SanitizedTask]:
     """Read MBPP-sanitized (a JSON list) into tasks by task ID."""
     try:
         rows = json.loads(path.read_text(encoding="utf-8"))
         tasks = [
             SanitizedTask(
-                task_id=int(row["task_id"]),
+                task_id=task_id_of(row),
                 text=row["prompt"],
                 asserts=list(row["test_list"]),
                 test_imports=list(row["test_imports"]),
@@ -142,7 +150,7 @@ def read_plus(path: Path) -> list[PlusTask]:
     try:
         rows = parquet.read_table(path, columns=["task_id", "code", "test"]).to_pylist()
         tasks = [
-            PlusTask(task_id=int(row["task_id"]), reference=row["code"], test_script=row["test"])
+            PlusTask(task_id=task_id_of(row), reference=row["code"], test_script=row["test"])
             for row in rows
         ]
     except (KeyError, TypeError, ValueError, OSError) as error:

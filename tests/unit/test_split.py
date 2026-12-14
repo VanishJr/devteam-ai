@@ -851,14 +851,42 @@ def write_plus_with_a_text_task_id(path) -> None:
     pyarrow.parquet.write_table(pyarrow.Table.from_pylist([row]), path)
 
 
+def write_sanitized_with_task_id(task_id):
+    """A writer of a sanitized file whose one row has this task ID."""
+
+    def write(path) -> None:
+        row = {"task_id": task_id, "prompt": HIDDEN_TEXT, "test_list": [], "test_imports": []}
+        path.write_text(json.dumps([row]))
+
+    return write
+
+
+def write_plus_with_a_float_task_id(path) -> None:
+    row = {"task_id": 2.0, "code": ADD, "test": HIDDEN_TEXT}
+    pyarrow.parquet.write_table(pyarrow.Table.from_pylist([row]), path)
+
+
 @pytest.mark.parametrize(
     ("read", "write"),
     [
         (split.read_sanitized, write_sanitized_that_is_not_utf8),
         (split.read_sanitized, write_sanitized_with_a_text_task_id),
         (split.read_plus, write_plus_with_a_text_task_id),
+        # A task ID is a whole number, not text, a fraction or a boolean that int() accepts.
+        (split.read_sanitized, write_sanitized_with_task_id("2")),
+        (split.read_sanitized, write_sanitized_with_task_id(2.9)),
+        (split.read_sanitized, write_sanitized_with_task_id(True)),
+        (split.read_plus, write_plus_with_a_float_task_id),
     ],
-    ids=["sanitized not UTF-8", "sanitized task_id", "MBPP+ task_id"],
+    ids=[
+        "sanitized not UTF-8",
+        "sanitized task_id",
+        "MBPP+ task_id",
+        "sanitized task_id '2'",
+        "sanitized task_id 2.9",
+        "sanitized task_id true",
+        "MBPP+ task_id 2.0",
+    ],
 )
 def test_a_raw_file_in_the_wrong_format_is_refused_without_its_content(
     tmp_path, read, write
