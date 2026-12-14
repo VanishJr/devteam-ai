@@ -403,8 +403,16 @@ def test_line_breaks_inside_strings_do_not_shift_the_checked_lines(character) ->
 
 @pytest.mark.parametrize("line_end", ["\r", "\r\n"], ids=["CR", "CRLF"])
 def test_a_reference_with_other_line_ends_is_checked_line_by_line(line_end) -> None:
+    # The hidden line is line 2 and the def line is line 3. Counting CRLF as two line ends
+    # would make the hidden line line 3, and it would be skipped as the signature.
     reference = line_end.join(
-        ["LOOKUP_TABLE_OF_ANSWERS = {1: 2}", "def add_numbers(a, b):", "    return a + b", ""]
+        [
+            "x = 0",
+            "LOOKUP_TABLE_OF_ANSWERS = {1: 2}",
+            "def add_numbers(a, b):",
+            "    return a + b",
+            "",
+        ]
     )
     sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], [])}
     result = split.split_records(sanitized, [PlusTask(2, reference, SCRIPT)])
@@ -552,21 +560,22 @@ def test_a_failed_swap_leaves_both_folders_as_they_were(folders, monkeypatch, ca
     assert entries(folders) == ["hidden", "public", "raw"]
 
 
-def test_a_failed_cleanup_after_a_failed_swap_still_restores_both_folders(
+def test_an_interrupt_while_cleaning_up_after_a_failed_swap_still_restores_both_folders(
     folders, monkeypatch
 ) -> None:
     before = write_earlier_split(folders)
     monkeypatch.setattr(Path, "rename", rename_that_fails_to_move_the_new_hidden_folder_in(folders))
     rmtree = shutil.rmtree
 
-    def fail_to_remove_the_new_public_folder(path, *args, **kwargs):
+    def interrupt_while_removing_the_new_public_folder(path, *args, **kwargs):
         if Path(path).name.startswith(".public.split-new-"):
-            raise OSError("made-up removal error")
+            raise KeyboardInterrupt
         return rmtree(path, *args, **kwargs)
 
-    monkeypatch.setattr(shutil, "rmtree", fail_to_remove_the_new_public_folder)
+    monkeypatch.setattr(shutil, "rmtree", interrupt_while_removing_the_new_public_folder)
 
-    assert cli.main(["data", "split"]) == 1
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["data", "split"])
 
     assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
 
@@ -577,10 +586,12 @@ def test_old_records_that_cannot_be_removed_are_reported_after_a_complete_split(
     write_earlier_split(folders)
     rmtree = shutil.rmtree
 
-    def keep_the_old_public_folder(path, *args, **kwargs):
+    def keep_the_old_public_folder(path, *args, ignore_errors=False, **kwargs):
         if Path(path).name.startswith(".public.split-old-"):
-            return None  # as if removing it failed and the error was ignored
-        return rmtree(path, *args, **kwargs)
+            if not ignore_errors:
+                raise OSError("made-up removal error")
+            return None  # removing it failed, and the error was ignored
+        return rmtree(path, *args, ignore_errors=ignore_errors, **kwargs)
 
     monkeypatch.setattr(shutil, "rmtree", keep_the_old_public_folder)
 
@@ -683,6 +694,19 @@ def test_a_new_folder_is_private_while_it_is_written(folders, monkeypatch) -> No
 
     assert exit_code == 0
     assert modes == {0o700}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_folders_of_a_first_split_get_the_default_permissions(folders) -> None:
+    previous_umask = os.umask(0o022)
+    try:
+        exit_code = cli.main(["data", "split"])
+    finally:
+        os.umask(previous_umask)
+
+    assert exit_code == 0
+    modes = {name: stat.S_IMODE((folders / name).stat().st_mode) for name in ("public", "hidden")}
+    assert modes == {"public": 0o755, "hidden": 0o755}
 
 
 @pytest.mark.parametrize("hidden_is_there", [True, False], ids=["hidden there", "hidden gone"])
