@@ -73,5 +73,5 @@ running the application and the evaluation are added with the first release (v0.
 The code and documents in this repository are released under the [MIT License](LICENSE).
 
 MBPP is released under CC-BY-4.0 and MBPP+ under Apache-2.0. Neither dataset is stored in this
-repository; a script will download them locally (backlog B-04). See the license review in the
-proposal.
+repository: `uv run devteam data fetch` downloads both at pinned revisions into the gitignored
+`data/raw/` folder and checks their SHA-256 checksums. See the license review in the proposal.

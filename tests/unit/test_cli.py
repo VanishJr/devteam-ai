@@ -27,7 +27,12 @@ def test_each_subcommand_has_its_own_function(argv, function, backlog_item) -> N
     assert args.function is function
 
 
-@pytest.mark.parametrize(("argv", "function", "backlog_item"), SUBCOMMANDS)
+# Subcommands whose backlog item has landed are no longer stubs.
+IMPLEMENTED = {"B-04"}
+STUBS = [command for command in SUBCOMMANDS if command[2] not in IMPLEMENTED]
+
+
+@pytest.mark.parametrize(("argv", "function", "backlog_item"), STUBS)
 def test_a_stub_subcommand_fails_and_names_its_backlog_item(
     argv, function, backlog_item, capsys
 ) -> None:
