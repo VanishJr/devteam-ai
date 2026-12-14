@@ -339,11 +339,12 @@ def signature_lines(module: ast.Module, entry_point: str) -> set[int]:
 
 
 def docstring_lines(tree: ast.Module) -> set[int]:
-    """Return the numbers of the lines that hold nothing but a docstring.
+    """Return the numbers of the lines that hold a docstring and no statement of the body.
 
     A docstring is the string that opens a module, class or function; a string at the
-    start of an `if` or `for` block is code. Its lines count unless they also hold other
-    code: the def line of `def f(x): "Doc."`, or a statement after it on its last line.
+    start of an `if` or `for` block is code. A docstring line may share the def line,
+    which is public, but if a statement follows on its last line, as in `"Doc."; x = 1`,
+    that line counts.
     """
     lines: set[int] = set()
     for node in ast.walk(tree):
@@ -356,12 +357,10 @@ def docstring_lines(tree: ast.Module) -> set[int]:
             and isinstance(first.value.value, str)
         ):
             continue
-        start, end = first.lineno, first.end_lineno or first.lineno
-        if start == getattr(node, "lineno", None):  # on the def or class line
-            start += 1
+        end = first.end_lineno or first.lineno
         if len(node.body) > 1 and node.body[1].lineno == end:  # code follows on its last line
             end -= 1
-        lines.update(range(start, end + 1))
+        lines.update(range(first.lineno, end + 1))
     return lines
 
 
