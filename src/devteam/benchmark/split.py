@@ -449,8 +449,8 @@ def write_folders(contents: Mapping[Path, Mapping[str, str]]) -> list[Path]:
 
     A folder given as a symbolic link is replaced where the link points; the link stays.
 
-    1. The split refuses to run while folders of an earlier split that did not finish lie
-       next to a folder (`leftovers_of`): they may hold the only copy of earlier records.
+    1. The split refuses to run while folders that an earlier split left behind lie next
+       to a folder (`leftovers_of`): they may hold the only copy of earlier records.
        Every folder is checked (`check_split_folder`).
     2. Each new version is written into a folder next to its folder,
        `.<name>.split-new-<random>`. While it is written only its owner may read it, if it
@@ -460,8 +460,9 @@ def write_folders(contents: Mapping[Path, Mapping[str, str]]) -> list[Path]:
     4. The old versions are removed.
 
     If steps 2 or 3 fail, or are interrupted, the folders already replaced are swapped
-    back, so either every folder is replaced or none is. Only if swapping back fails as
-    well do `.split-` folders stay behind, and step 1 of the next split names them.
+    back, so either every folder is replaced or none is. `.split-` folders stay behind if
+    swapping back fails as well, or if a new or an old version cannot be removed; step 1
+    of the next split names them.
 
     Returns the old versions that step 4 could not remove. The split itself is complete;
     the caller tells the user to remove them.
@@ -470,8 +471,9 @@ def write_folders(contents: Mapping[Path, Mapping[str, str]]) -> list[Path]:
     leftovers = [path for folder in contents for path in leftovers_of(folder)]
     if leftovers:
         raise SplitError(
-            f"folders left by an earlier split that did not finish: {[str(p) for p in leftovers]}. "
-            "Check them, keep what you need, remove them, and run the split again."
+            f"folders that an earlier split left behind: {[str(p) for p in leftovers]}. "
+            "They may hold the only copy of earlier records: check them, keep what you need, "
+            "remove them, and run the split again."
         )
     for folder, files in contents.items():
         check_split_folder(folder, files)
