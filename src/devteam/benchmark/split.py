@@ -533,7 +533,8 @@ def main(with_signatures: bool = True) -> int:
     try:
         for folder in (public_dir, hidden_dir):
             check_output_folder(folder, raw_dir)
-        public, hidden = public_dir.resolve(), hidden_dir.resolve()
+        # Compared ignoring case: on macOS and Windows, "Out" and "out" are the same folder.
+        public, hidden = (Path(str(path.resolve()).casefold()) for path in (public_dir, hidden_dir))
         if public.is_relative_to(hidden) or hidden.is_relative_to(public):
             raise SplitError("the public and the hidden folder must be separate folders")
         sanitized_file, plus_file = SOURCES

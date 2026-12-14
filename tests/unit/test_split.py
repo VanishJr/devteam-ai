@@ -858,3 +858,20 @@ def test_the_public_and_the_hidden_folder_must_differ(folders, monkeypatch, caps
     assert cli.main(["data", "split"]) == 1
 
     assert "separate folders" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("public_folder", "hidden_folder"),
+    [("Out", "out"), ("Data", "data/hidden")],
+    ids=["same folder", "hidden inside public"],
+)
+def test_folders_that_differ_only_in_case_are_refused(
+    folders, monkeypatch, capsys, public_folder, hidden_folder
+) -> None:
+    monkeypatch.setenv("DEVTEAM_PUBLIC_DATA_DIR", str(folders / public_folder))
+    monkeypatch.setenv("DEVTEAM_HIDDEN_DATA_DIR", str(folders / hidden_folder))
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert "separate folders" in capsys.readouterr().err
+    assert entries(folders) == ["raw"]
