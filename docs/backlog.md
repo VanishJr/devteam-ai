@@ -104,7 +104,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-05 · Public/hidden split, signatures and markers · P0
 
-**Owner:** unassigned · **Issue:** #5 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Artur · **Issue:** #5 · **PR:** #67 · **Closed:** – · **Done by:** Artur (split, signatures, markers, self-check); Ivan (review fixes)
 
 **Why:** agents may see the task text and the function signature, nothing else.
 
