@@ -41,7 +41,29 @@ def test_a_record_with_a_hidden_field_is_refused(public_folder) -> None:
         public.load_public_task(5)
 
 
-@pytest.mark.parametrize("task_id", ["../hidden/2", "2", True, 0, -3, 2.0])
+def test_an_invalid_public_record_is_refused_without_its_content(public_folder) -> None:
+    # What a hidden record looks like to the loader if the public folder setting is wrong.
+    (public_folder / "2.json").write_text(
+        '{"task_id": 2, "entry_point": "add", "asserts": ["assert made_up_hidden(1) == 2"]}'
+    )
+
+    with pytest.raises(ValueError, match="not a valid public record") as caught:
+        public.load_public_task(2)
+
+    assert "asserts" in str(caught.value)  # the field is named
+    assert "made_up_hidden" not in str(caught.value)  # its content is not
+
+
+class IntThatFormatsAsAPath(int):
+    def __format__(self, spec: str) -> str:
+        return "../hidden/2"
+
+
+@pytest.mark.parametrize(
+    "task_id",
+    ["../hidden/2", "2", True, 0, -3, 2.0, IntThatFormatsAsAPath(2)],
+    ids=["path", "digit string", "bool", "zero", "negative", "float", "int subclass"],
+)
 def test_a_task_id_that_is_not_a_whole_number_from_1_is_refused(
     tmp_path, monkeypatch, task_id
 ) -> None:
