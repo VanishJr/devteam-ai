@@ -336,6 +336,35 @@ def test_the_self_check_finds_a_line_of_the_reference_solution() -> None:
     assert problems == ["task 2: a line of a hidden test or reference solution"]
 
 
+def test_the_self_check_finds_a_line_of_the_tasks_own_test_script() -> None:
+    result = split.split_records(SANITIZED, PLUS, marker=numbered_markers())
+
+    problems = split.public_record_problems(
+        {2: public_json("Add, as in for a, b, expected in [(1, 2, 3)]: and so on.")},
+        result.hidden,
+    )
+
+    assert problems == ["task 2: a line of a hidden test or reference solution"]
+
+
+@pytest.mark.parametrize(
+    "line_of_task_3",
+    [
+        "assert repeat_word('ab') == 'abab'",  # an original assert
+        "return sep.join(_times(word, 1) for _ in range(times))",  # a reference line
+    ],
+    ids=["assert", "reference line"],
+)
+def test_the_self_check_finds_hidden_lines_of_every_task(line_of_task_3) -> None:
+    result = split.split_records(SANITIZED, PLUS, marker=numbered_markers())
+
+    problems = split.public_record_problems(
+        {2: public_json(f"Add, unlike {line_of_task_3} in another task.")}, result.hidden
+    )
+
+    assert problems == ["task 2: a line of a hidden test or reference solution"]
+
+
 def test_nothing_is_written_when_the_self_check_fails(folders, monkeypatch, capsys) -> None:
     leaking = dict(SANITIZED)
     asserts = ["assert add_numbers(1, 2) == 3"]
