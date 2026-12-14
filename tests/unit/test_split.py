@@ -401,6 +401,21 @@ def test_line_breaks_inside_strings_do_not_shift_the_checked_lines(character) ->
     assert problems == ["task 2: a line of a hidden test or reference solution"]
 
 
+@pytest.mark.parametrize("line_end", ["\r", "\r\n"], ids=["CR", "CRLF"])
+def test_a_reference_with_other_line_ends_is_checked_line_by_line(line_end) -> None:
+    reference = line_end.join(
+        ["LOOKUP_TABLE_OF_ANSWERS = {1: 2}", "def add_numbers(a, b):", "    return a + b", ""]
+    )
+    sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], [])}
+    result = split.split_records(sanitized, [PlusTask(2, reference, SCRIPT)])
+
+    problems = split.public_record_problems(
+        {2: public_json("Add, using LOOKUP_TABLE_OF_ANSWERS = {1: 2} here.")}, result.hidden
+    )
+
+    assert problems == ["task 2: a line of a hidden test or reference solution"]
+
+
 def test_the_self_check_finds_a_line_of_the_tasks_own_test_script() -> None:
     result = split.split_records(SANITIZED, PLUS, marker=numbered_markers())
 
