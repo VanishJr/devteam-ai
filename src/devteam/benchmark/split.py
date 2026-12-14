@@ -363,16 +363,18 @@ def public_record_problems(
 
     `public_files` maps a task ID to the JSON text of its public record. A record fails if
     it has a field other than task_id, text and signature; if a line starts with `assert`;
-    if it holds a marker; or if it holds a hidden line of MIN_LEAK_CHARS or more: an
-    original assert or a code line of a reference solution (of any task), or a code line of
-    its own task's MBPP+ test script. The def lines of a reference's entry point hold the
-    public signature and do not count ("other than the signature line", protocol, section
-    9). The problems name the task and the kind of problem, never the content.
+    if it holds a marker; or if it holds a hidden line of MIN_LEAK_CHARS or more: a line of
+    an original assert or of the imports the asserts need, or a code line of a reference
+    solution (of any task), or a code line of its own task's MBPP+ test script. The def
+    lines of a reference's entry point hold the public signature and do not count ("other
+    than the signature line", protocol, section 9). The problems name the task and the
+    kind of problem, never the content.
     """
     shared_lines = set()
     own_lines: dict[int, set[str]] = {}
     for record in hidden:
-        shared_lines.update(line.strip() for line in record.asserts)
+        for test in (*record.asserts, *record.test_imports):  # an assert may span lines
+            shared_lines.update(code_lines(test))
         shared_lines.update(code_lines(record.reference_solution, record.entry_point))
         own_lines[record.task_id] = set(code_lines(record.plus_test))
 

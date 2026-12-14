@@ -453,6 +453,49 @@ def test_the_self_check_finds_hidden_lines_of_every_task(line_of_task_3) -> None
     assert problems == ["task 2: a line of a hidden test or reference solution"]
 
 
+def test_the_self_check_finds_each_line_of_a_multi_line_assert() -> None:
+    asserts = ["assert add_numbers(\n    100000000000000000001, 2\n) == 100000000000000000003"]
+    sanitized = {2: SanitizedTask(2, "Add.", asserts, [])}
+    result = split.split_records(sanitized, [PlusTask(2, ADD, SCRIPT)])
+
+    problems = split.public_record_problems(
+        {2: public_json("Add, as in 100000000000000000001, 2 for example.")}, result.hidden
+    )
+
+    assert problems == ["task 2: a line of a hidden test or reference solution"]
+
+
+def test_the_self_check_finds_an_import_line_of_the_tests() -> None:
+    imports = ["from itertools import combinations_with_replacement"]
+    sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], imports)}
+    result = split.split_records(sanitized, [PlusTask(2, ADD, SCRIPT)])
+
+    problems = split.public_record_problems(
+        {2: public_json("Add. Hint: from itertools import combinations_with_replacement")},
+        result.hidden,
+    )
+
+    assert problems == ["task 2: a line of a hidden test or reference solution"]
+
+
+@pytest.mark.parametrize(
+    ("line", "found"),
+    [("TABLE = [1, 2, 3,4]", False), ("TABLE = [1, 2, 3, 4]", True)],
+    ids=["19 characters", "20 characters"],
+)
+def test_a_hidden_line_counts_from_20_characters(line, found) -> None:
+    assert len(line) == (20 if found else 19)  # the limit of the protocol, section 9
+    reference = f"{line}\ndef add_numbers(a, b):\n    return a + b\n"
+    sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], [])}
+    result = split.split_records(sanitized, [PlusTask(2, reference, SCRIPT)])
+
+    problems = split.public_record_problems(
+        {2: public_json(f"Add, using {line} here.")}, result.hidden
+    )
+
+    assert problems == (["task 2: a line of a hidden test or reference solution"] if found else [])
+
+
 def test_nothing_is_written_when_the_self_check_fails(folders, monkeypatch, capsys) -> None:
     leaking = dict(SANITIZED)
     asserts = ["assert add_numbers(1, 2) == 3"]
