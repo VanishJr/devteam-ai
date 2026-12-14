@@ -88,7 +88,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-04 · Download MBPP and MBPP+ · P0
 
-**Owner:** unassigned · **Issue:** #4 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Artur · **Issue:** #4 · **PR:** #65 · **Closed:** – · **Done by:** Artur (fetch command), Ivan (review fixes)
 
 **Why:** the benchmark data must be obtainable by anyone with one command and never stored in git.
 
