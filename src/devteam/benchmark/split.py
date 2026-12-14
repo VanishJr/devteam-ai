@@ -406,13 +406,13 @@ def public_record_problems(
     """Return what is wrong with the public records as they will be written; empty is good.
 
     `public_files` maps a task ID to the JSON text of its public record. A record fails if
-    it has a field other than task_id, text and signature; if a line starts with `assert`;
-    if it holds a marker; or if it holds a hidden line of MIN_LEAK_CHARS or more: a line of
-    an original assert or of the imports the asserts need, or a code line of a reference
-    solution (of any task), or a code line of its own task's MBPP+ test script. The def
-    lines of a reference's entry point hold the public signature and do not count ("other
-    than the signature line", protocol, section 9). The problems name the task and the
-    kind of problem, never the content.
+    it does not have exactly the fields task_id, text and signature; if a line starts with
+    `assert`; if it holds a marker; or if it holds a hidden line of MIN_LEAK_CHARS or more:
+    a line of an original assert or of the imports the asserts need, or a code line of a
+    reference solution (of any task), or a code line of its own task's MBPP+ test script.
+    The def lines of a reference's entry point hold the public signature and do not count
+    ("other than the signature line", protocol, section 9). The problems name the task
+    and the kind of problem, never the content.
     """
     shared_lines = set()
     own_lines: dict[int, set[str]] = {}
@@ -426,7 +426,7 @@ def public_record_problems(
     for task_id, text in public_files.items():
         record = json.loads(text)
         if not isinstance(record, dict) or set(record) != PUBLIC_KEYS:
-            problems.append(f"task {task_id}: a field other than task_id, text and signature")
+            problems.append(f"task {task_id}: not exactly the fields task_id, text and signature")
             continue
         content = "\n".join(_strings_in(record))
         if any(re.match(r"assert\b", line.strip()) for line in content.splitlines()):
@@ -542,7 +542,8 @@ def write_folders(contents: Mapping[Path, Mapping[str, str]]) -> list[Path]:
         raise SplitError(
             f"folders that an earlier split left behind: {[str(p) for p in leftovers]}. "
             "They may hold the only copy of earlier records: check them, keep what you need, "
-            "remove them, and run the split again."
+            "remove them, and run the split again. Do not commit or share them: they may hold "
+            "hidden records."
         )
     for folder, files in contents.items():
         check_split_folder(folder, files)
@@ -651,8 +652,9 @@ def main(with_signatures: bool = True) -> int:
     for old in not_removed:
         print(
             f"devteam data split: warning: the split is complete, but the earlier records in "
-            f"{old} could not be removed. Remove that folder by hand; the next split refuses "
-            "to run while it is there.",
+            f"{old} could not be removed. Remove that folder by hand, and do not commit or "
+            "share it: it may hold hidden records. The next split refuses to run while it "
+            "is there.",
             file=sys.stderr,
         )
     print(f"Read {len(plus)} MBPP+ tasks and {len(sanitized)} MBPP-sanitized tasks.")

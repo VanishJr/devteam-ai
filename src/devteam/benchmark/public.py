@@ -23,7 +23,12 @@ SPLITS_DIR = REPO_ROOT / "splits"
 
 
 def load_public_task(task_id: int) -> PublicTask:
-    """Return the public record of one benchmark task."""
+    """Return the public record of one benchmark task.
+
+    Raises FileNotFoundError if the task has no record yet, and ValueError if `task_id` is
+    not a whole number from 1 up or the file is not a valid public record of that task.
+    No message quotes the file.
+    """
     # Checked before the path is built: a string like "../hidden/2", or a subclass of int
     # that formats itself like one, would leave the folder. bool is a subclass of int too.
     if type(task_id) is not int or task_id < 1:

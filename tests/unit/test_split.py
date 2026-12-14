@@ -296,7 +296,8 @@ def public_json(text: str, **extra) -> str:
 @pytest.mark.parametrize(
     ("public_text", "problem"),
     [
-        (public_json("Add.", tests=["assert add_numbers(1, 2) == 3"]), "a field other than"),
+        (public_json("Add.", tests=["assert add_numbers(1, 2) == 3"]), "not exactly the fields"),
+        (json.dumps({"task_id": 2, "text": "Add."}), "not exactly the fields"),
         (public_json("Add.\nassert add_numbers(9, 9) == 18"), "starts with assert"),
         (public_json("Add. devteam-marker-" + "0" * 32), "a leak marker"),
         (public_json("Add, like: assert add_numbers(1, 2) == 3."), "a line of a hidden test"),
@@ -307,6 +308,7 @@ def public_json(text: str, **extra) -> str:
     ],
     ids=[
         "test field",
+        "missing field",
         "assert",
         "marker",
         "hidden test line",
@@ -707,6 +709,7 @@ def test_old_records_that_cannot_be_removed_are_reported_after_a_complete_split(
 
     error = capsys.readouterr().err
     assert "the split is complete, but the earlier records in" in error
+    assert "do not commit or share it: it may hold hidden records" in error
     assert ".public.split-old-" in error
     assert entries(folders / "public") == ["2.json", "3.json"]
     assert entries(folders / "hidden") == ["2.json", "3.json", "excluded.json"]
@@ -832,6 +835,7 @@ def test_leftovers_of_an_unfinished_split_are_refused(folders, capsys, hidden_is
 
     error = capsys.readouterr().err
     assert "folders that an earlier split left behind" in error
+    assert "Do not commit or share them: they may hold hidden records." in error
     assert all(name in error for name in leftovers)  # those of both folders, in one message
     assert snapshot(folders) == before
 
