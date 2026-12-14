@@ -813,6 +813,17 @@ def test_folders_next_to_the_output_folders_are_left_alone(folders) -> None:
     assert entries(folders) == sorted(["hidden", "public", "raw", *neighbours])
 
 
+def test_an_invalid_setting_gives_a_message_not_a_traceback(folders, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("DEVTEAM_TOKEN_CAP_PER_RUN", "0")  # unrelated to data, still invalid
+
+    assert cli.main(["data", "split"]) == 1
+
+    error = capsys.readouterr().err
+    assert error.startswith("devteam data split: error: could not read the settings")
+    assert "Traceback" not in error
+    assert entries(folders) == ["raw"]
+
+
 def test_raw_files_that_do_not_match_their_checksum_are_refused(folders, capsys) -> None:
     (folders / "raw" / "sanitized.json").write_text("[]")
 
