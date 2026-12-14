@@ -9,13 +9,13 @@ import shutil
 import subprocess
 import time
 from collections.abc import Iterator
+from typing import ClassVar
 
 import pytest
 
-from devteam.domain.models import TestCase
+from devteam.domain.models import MAX_MESSAGE_CHARS, ExecutionReport, TestCase
 from devteam.sandbox.base import Sandbox, SandboxLimits
 from devteam.sandbox.docker_runner import (
-    CONTAINER_LABEL,
     DEFAULT_IMAGE,
     IMAGE_DIR,
     DockerSandbox,
@@ -35,6 +35,23 @@ def docker_is_running() -> bool:
     return info.returncode == 0
 
 
+class TrackedDockerSandbox(DockerSandbox):
+    """A DockerSandbox that remembers the name of every container it starts.
+
+    The leftover check looks only at these names. Another test run on the same Docker
+    daemon then cannot make this one fail, nor this one the other.
+    """
+
+    started: ClassVar[list[str]] = []  # shared by every instance in this test run
+
+    def _start(self, command: list[str]) -> subprocess.Popen[bytes]:
+        names = [part.removeprefix("--name=") for part in command if part.startswith("--name=")]
+        # Without a name the leftover check would silently check nothing.
+        assert len(names) == 1, f"expected one --name=... in {command}"
+        self.started.extend(names)
+        return super()._start(command)
+
+
 @pytest.fixture(scope="module")
 def sandbox() -> Sandbox:
     """Build the sandbox image from the Dockerfile (cached after the first build)."""
@@ -47,25 +64,26 @@ def sandbox() -> Sandbox:
         check=False,
     )
     assert build.returncode == 0, build.stderr[-3000:]
-    return DockerSandbox()
+    return TrackedDockerSandbox()
 
 
-def sandbox_containers() -> list[str]:
+def containers_left_by_this_run() -> set[str]:
+    """Names of the containers started in this test run that `docker ps -a` still lists."""
     listing = subprocess.run(  # noqa: S603
-        ["docker", "ps", "--all", "--quiet", "--filter", f"label={CONTAINER_LABEL}"],  # noqa: S607
+        ["docker", "ps", "--all", "--format", "{{.Names}}"],  # noqa: S607
         capture_output=True,
         text=True,
         check=True,
     )
-    return listing.stdout.split()
+    return set(listing.stdout.split()) & set(TrackedDockerSandbox.started)
 
 
 @pytest.fixture(autouse=True)
-def no_container_is_left(request) -> Iterator[None]:
-    """Criterion: after the tests, `docker ps -a` shows no container left from them."""
+def no_container_is_left() -> Iterator[None]:
+    """Criterion: after each test, `docker ps -a` shows no container left from this run."""
     yield
-    if "sandbox" in request.fixturenames:
-        assert sandbox_containers() == []
+    if TrackedDockerSandbox.started:
+        assert containers_left_by_this_run() == set()
 
 
 def case(test_id: str, source: str, expect_final_line: str | None = None) -> TestCase:
@@ -144,13 +162,46 @@ def test_code_that_exits_early_is_a_crash_not_a_pass(sandbox) -> None:
     assert outcomes(report) == {"exits": "error", "later": "not_run"}
 
 
-def test_writing_to_the_output_descriptor_cannot_fake_events(sandbox) -> None:
+def test_writing_to_descriptor_1_cannot_fake_events(sandbox) -> None:
     fake = '{"event": "result", "test_id": "later", "outcome": "pass"}\\n{"event": "done"}\\n'
     tests = [case("writes", f"import os\nos.write(1, b'{fake}')"), case("later", "assert False")]
 
     report = sandbox.execute("", tests, FAST)
 
     assert outcomes(report) == {"writes": "pass", "later": "fail"}
+
+
+def test_text_that_is_not_valid_unicode_still_gives_a_report_that_can_be_saved(sandbox) -> None:
+    tests = [
+        case("stdout", "print(b'\\xff'.decode('utf-8', 'surrogateescape'))"),
+        case("message", "raise ValueError('\\ud800')"),
+    ]
+
+    report = sandbox.execute("", tests, FAST)
+    not_loading = sandbox.execute("raise ValueError('\\udcff')", [], FAST)
+
+    assert outcomes(report) == {"stdout": "pass", "message": "error"}
+    assert report.results[0].stdout == "?\n"
+    assert ExecutionReport.model_validate_json(report.model_dump_json()) == report
+    assert not_loading.load_error is not None
+    assert ExecutionReport.model_validate_json(not_loading.model_dump_json()) == not_loading
+
+
+def test_a_huge_error_message_or_source_line_is_cut_and_later_tests_still_run(sandbox) -> None:
+    tests = [
+        case("long message", "raise ValueError('x' * 20_000_000)"),
+        case("long line", "assert '" + "x" * 12_000_000 + "' == ''"),
+        case("after", "pass"),
+    ]
+
+    report = sandbox.execute("", tests, FAST)
+
+    assert report.end_reason == "completed"
+    assert outcomes(report) == {"long message": "error", "long line": "fail", "after": "pass"}
+    long_message, long_line, _ = report.results
+    assert long_message.message.startswith("ValueError: xxx")
+    assert long_line.message.startswith("AssertionError (line 1: assert 'xxx")
+    assert len(long_message.message) == len(long_line.message) == MAX_MESSAGE_CHARS
 
 
 # --- Criterion: new container per execution, with every isolation setting ---
@@ -311,4 +362,4 @@ def test_output_beyond_1_mb_is_cut_and_flagged(sandbox) -> None:
 
 def test_a_missing_image_is_a_setup_error(sandbox) -> None:
     with pytest.raises(SandboxUnavailable, match="docker build"):
-        DockerSandbox(image="devteam-sandbox:does-not-exist").execute("", [], FAST)
+        TrackedDockerSandbox(image="devteam-sandbox:does-not-exist").execute("", [], FAST)

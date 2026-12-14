@@ -14,9 +14,12 @@ How one execution works:
 3. The host waits at most `timeout_s`, then kills the container. It also kills it when the
    event stream grows far beyond the output limit.
 4. `docker inspect` tells whether the kernel stopped it for memory; then the container is
-   removed, whatever happened.
+   removed, whatever happened, also after an error or Ctrl-C. If Docker cannot confirm
+   the removal, the execution raises SandboxUnavailable instead of returning a report;
+   after another error, that error is raised with a note that says so.
 5. `build_report` turns the events and the way the execution ended into an
-   ExecutionReport: one result per test, in order.
+   ExecutionReport: one result per test, in order. Text from the container is made
+   safe to save first.
 
 The image is built with `docker build --tag devteam-sandbox:1 src/devteam/sandbox/image`.
 
@@ -90,6 +93,20 @@ def parse_events(stream: bytes) -> list[dict]:
     return events
 
 
+def _savable_text(value: object) -> object:
+    """Replace lone surrogates in text from the container with '?'.
+
+    JSON may carry a lone surrogate (for example from bytes decoded with
+    `surrogateescape`), but no UTF-8 writer accepts one, so a report holding it could not
+    be saved. Each one becomes '?', the character the runner counts it as against the
+    output limit. Anything that is not a string is returned unchanged for the model to
+    reject.
+    """
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    return value
+
+
 def _result_from_event(event: dict) -> TestResult | None:
     """Turn a runner result event into a TestResult, or None if it is malformed."""
     if event.get("outcome") not in ("pass", "fail", "error"):
@@ -98,8 +115,8 @@ def _result_from_event(event: dict) -> TestResult | None:
         return TestResult(
             test_id=event["test_id"],
             outcome=event["outcome"],
-            message=event["message"],
-            stdout=event["stdout"],
+            message=_savable_text(event["message"]),
+            stdout=_savable_text(event["stdout"]),
             truncated=event["truncated"],
             duration_s=event["duration_s"],
         )
@@ -149,7 +166,7 @@ def build_report(
 
     if "load_error" in kinds:
         load_error = next(e for e in events if e.get("event") == "load_error").get("message")
-        load_error = str(load_error or "the code did not load")
+        load_error = _savable_text(str(load_error or "the code did not load"))
     elif "loaded" not in kinds:
         load_error = _STOPPED_DURING_LOAD[end_reason].format(**details)
     else:
@@ -219,6 +236,35 @@ class _StreamReader(threading.Thread):
                     self.on_overflow()
 
 
+def _check_unique_test_ids(tests: Sequence[TestCase]) -> None:
+    """Raise ValueError if two tests share a test_id: their results could not be told apart."""
+    seen = set()
+    for test in tests:
+        if test.test_id in seen:
+            raise ValueError(f"the test_id {test.test_id!r} is used by more than one test")
+        seen.add(test.test_id)
+
+
+def _stop_client(process: subprocess.Popen[bytes]) -> None:
+    """Kill the `docker run` client, so that it sends no further request to Docker.
+
+    Used after an error, before the container is removed. Never raises an error of its own.
+    """
+    try:
+        process.kill()
+        process.wait(timeout=DOCKER_CALL_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # `docker rm --force` stops the container anyway
+
+
+def _removal_unconfirmed(name: str, detail: str) -> str:
+    """The message for a container that Docker did not confirm as removed."""
+    return (
+        f"the sandbox container {name} may not have been removed ({detail}). "
+        f"Check with `docker ps --all` and remove it with `docker rm --force {name}`."
+    )
+
+
 def _feed(pipe: IO[bytes], payload: bytes) -> None:
     """Write the request to the container's stdin and close it."""
     try:
@@ -242,9 +288,11 @@ class DockerSandbox:
     ) -> ExecutionReport:
         """Load `code` in a new container, run `tests` in order and report each result.
 
-        Raises SandboxUnavailable when Docker or the image cannot be used.
+        Raises ValueError when two tests share a test_id, and SandboxUnavailable when
+        Docker or the image cannot be used or the container may not have been removed.
         """
         tests = list(tests)
+        _check_unique_test_ids(tests)
         image_ref = self.image_ref()
         name = f"devteam-sandbox-{uuid.uuid4().hex[:12]}"
         payload = json.dumps(
@@ -257,23 +305,23 @@ class DockerSandbox:
 
         started = time.monotonic()
         process = self._start(docker_run_command(self.docker, name, self.image, limits))
-        stream = _StreamReader(
-            process.stdout,
-            limit=STREAM_FACTOR * limits.output_mb * 1024 * 1024 + STREAM_EXTRA_BYTES,
-            on_overflow=lambda: self._docker("kill", name),
-        )
-        errors = _StreamReader(process.stderr, limit=STDERR_LIMIT_BYTES)
-        feeder = threading.Thread(target=_feed, args=(process.stdin, payload), daemon=True)
-        for thread in (stream, errors, feeder):
-            thread.start()
-
-        timed_out = False
         try:
+            stream = _StreamReader(
+                process.stdout,
+                limit=STREAM_FACTOR * limits.output_mb * 1024 * 1024 + STREAM_EXTRA_BYTES,
+                on_overflow=lambda: self._docker("kill", name),
+            )
+            errors = _StreamReader(process.stderr, limit=STDERR_LIMIT_BYTES)
+            feeder = threading.Thread(target=_feed, args=(process.stdin, payload), daemon=True)
+            for thread in (stream, errors, feeder):
+                thread.start()
+
+            timed_out = False
             try:
                 process.wait(timeout=limits.timeout_s)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                self._docker("kill", name)
+                self._docker("kill", name)  # if this fails, `docker rm --force` stops it
                 try:
                     process.wait(timeout=DOCKER_CALL_TIMEOUT_S)
                 except subprocess.TimeoutExpired:
@@ -283,12 +331,28 @@ class DockerSandbox:
             stream.join(DOCKER_CALL_TIMEOUT_S)
             errors.join(DOCKER_CALL_TIMEOUT_S)
             state = self._container_state(name)
-        finally:
-            self._docker("rm", "--force", name)
+        except BaseException as error:
+            # Ctrl-C, a thread that cannot start, anything else: the container must not
+            # outlive this call, and the error raised stays the original one.
+            _stop_client(process)
+            problem = self._remove(name)
+            if problem is not None:
+                error.add_note(problem)
+            raise
 
-        if state is None:  # the container was never created
+        try:
+            problem = self._remove(name)
+        except BaseException as error:  # Ctrl-C while `docker rm` runs
+            error.add_note(_removal_unconfirmed(name, "the removal was interrupted"))
+            raise
+        if state is None:  # the container was never created, or Docker stopped answering
             message = errors.data.decode("utf-8", "replace").strip()
-            raise SandboxUnavailable(f"docker could not start the sandbox: {message}")
+            unavailable = SandboxUnavailable(f"docker could not start the sandbox: {message}")
+            if problem is not None:
+                unavailable.add_note(problem)
+            raise unavailable
+        if problem is not None:
+            raise SandboxUnavailable(problem)
 
         events = parse_events(bytes(stream.data))
         kinds = {event.get("event") for event in events}
@@ -336,6 +400,22 @@ class DockerSandbox:
             raise SandboxUnavailable(
                 f"the {self.docker!r} command was not found. Install and start Docker."
             ) from None
+
+    def _remove(self, name: str) -> str | None:
+        """Remove the container, running or not. Returns None once it is gone, else why not.
+
+        When `docker rm --force` fails, the container list decides: a container that is
+        gone already needs no removal. (Some Docker versions also fail `rm --force` for a
+        container that was never created.)
+        """
+        removal = self._docker("rm", "--force", name)
+        if removal is not None and removal.returncode == 0:
+            return None
+        listing = self._docker("ps", "--all", "--quiet", "--filter", f"name=^{name}$")
+        if listing is not None and listing.returncode == 0 and not listing.stdout.strip():
+            return None
+        detail = removal.stderr.strip() if removal is not None else "docker did not answer"
+        return _removal_unconfirmed(name, detail)
 
     def _container_state(self, name: str) -> dict | None:
         """Return Docker's state of the container (ExitCode, OOMKilled, ...), or None."""

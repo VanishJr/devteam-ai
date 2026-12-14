@@ -17,8 +17,9 @@ namespace. It writes one JSON line per event to its original stdout:
 
 What the code prints is captured per test. All tests together may print at most
 `output_limit_bytes`; the test that passes the limit is cut there, flagged and ends with an
-error, and the execution stops. The code cannot write to the event stream by accident:
-file descriptors 1 and 2 point to /dev/null while it runs.
+error, and the execution stops. An exception message is cut to MAX_MESSAGE_CHARS
+characters. The code cannot write to the event stream by accident: file descriptors 1 and 2
+point to /dev/null while it runs.
 
 Time, memory, processes, network and files are limited from outside by Docker and the
 host. The runner only reports what finished. It guards against accidents, not against code
@@ -34,6 +35,10 @@ import os
 import sys
 import time
 import traceback
+
+# The same value as MAX_MESSAGE_CHARS in devteam.domain.models, which this file cannot
+# import: only runner.py is copied into the image. A unit test keeps the two equal.
+MAX_MESSAGE_CHARS = 2000
 
 
 class OutputLimitExceeded(BaseException):  # the name says what happened
@@ -89,14 +94,20 @@ class Discard(io.TextIOBase):
 
 
 def describe(error: BaseException, filename: str, source: str) -> str:
-    """Exception type and text, plus the line of `source` where it was raised."""
-    message = "".join(traceback.format_exception_only(error)).strip()
+    """Exception type and text, plus the line of `source` where it was raised.
+
+    Cut to MAX_MESSAGE_CHARS, as the report would cut it anyway: a huge exception text or
+    source line must not fill the event stream and stop the whole execution.
+    """
+    message = "".join(traceback.format_exception_only(error)).strip()[:MAX_MESSAGE_CHARS]
     frames = traceback.extract_tb(error.__traceback__)
     lines = source.splitlines()
     for frame in reversed(frames):
         if frame.filename == filename and frame.lineno and frame.lineno <= len(lines):
-            return f"{message} (line {frame.lineno}: {lines[frame.lineno - 1].strip()})"
-    return message
+            line = lines[frame.lineno - 1].strip()[:MAX_MESSAGE_CHARS]
+            message = f"{message} (line {frame.lineno}: {line})"
+            break
+    return message[:MAX_MESSAGE_CHARS]
 
 
 def ends_with_line(text: str, line: str) -> bool:
