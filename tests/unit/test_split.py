@@ -929,26 +929,45 @@ def test_splits_folder_is_unchanged_after_a_split(folders) -> None:
     assert splits_fingerprint() == before
 
 
+@pytest.fixture
+def made_up_repo(folders, monkeypatch):
+    """A made-up repository, so that a guard that fails cannot write into the real one."""
+    repo = folders / "repo"
+    for name in ("splits", "data"):
+        (repo / name).mkdir(parents=True)
+    monkeypatch.setattr(split, "REPO_ROOT", repo)
+    monkeypatch.setattr(split, "SPLITS_DIR", repo / "splits")
+    return repo
+
+
+def test_the_guards_use_the_real_repository() -> None:
+    assert split.REPO_ROOT == REPO_ROOT
+    assert split.SPLITS_DIR == REPO_ROOT / "splits"
+
+
 @pytest.mark.parametrize("variable", ["DEVTEAM_PUBLIC_DATA_DIR", "DEVTEAM_HIDDEN_DATA_DIR"])
-def test_an_output_folder_inside_splits_is_refused(folders, monkeypatch, capsys, variable) -> None:
-    monkeypatch.setenv(variable, str(REPO_ROOT / "splits" / "records"))
-    before = splits_fingerprint()
+def test_an_output_folder_inside_splits_is_refused(
+    folders, made_up_repo, monkeypatch, capsys, variable
+) -> None:
+    monkeypatch.setenv(variable, str(made_up_repo / "splits" / "records"))
+    before = snapshot(folders)
 
     assert cli.main(["data", "split"]) == 1
 
     assert "inside splits/" in capsys.readouterr().err
-    assert splits_fingerprint() == before
+    assert snapshot(folders) == before
 
 
 def test_an_output_folder_in_the_repository_outside_data_is_refused(
-    folders, monkeypatch, capsys
+    folders, made_up_repo, monkeypatch, capsys
 ) -> None:
-    monkeypatch.setenv("DEVTEAM_HIDDEN_DATA_DIR", str(REPO_ROOT / "hidden-records"))
+    monkeypatch.setenv("DEVTEAM_HIDDEN_DATA_DIR", str(made_up_repo / "hidden-records"))
+    before = snapshot(folders)
 
     assert cli.main(["data", "split"]) == 1
 
     assert "not under data/" in capsys.readouterr().err
-    assert not (REPO_ROOT / "hidden-records").exists()
+    assert snapshot(folders) == before
 
 
 @pytest.mark.parametrize(
@@ -961,13 +980,8 @@ def test_an_output_folder_in_the_repository_outside_data_is_refused(
     ids=["splits in capitals", "repository in capitals", "Data is not data/"],
 )
 def test_an_output_folder_in_the_repository_is_found_whatever_its_case(
-    folders, monkeypatch, capsys, folder, message
+    folders, made_up_repo, monkeypatch, capsys, folder, message
 ) -> None:
-    repo = folders / "repo"  # a made-up repository, so that nothing reaches the real one
-    for name in ("splits", "data"):
-        (repo / name).mkdir(parents=True)
-    monkeypatch.setattr(split, "REPO_ROOT", repo)
-    monkeypatch.setattr(split, "SPLITS_DIR", repo / "splits")
     monkeypatch.setenv("DEVTEAM_HIDDEN_DATA_DIR", str(folders / folder))
     before = snapshot(folders)
 
