@@ -640,6 +640,24 @@ def test_an_output_folder_in_the_repository_outside_data_is_refused(
     assert not (REPO_ROOT / "hidden-records").exists()
 
 
+@pytest.mark.parametrize(
+    ("variable", "folder"),
+    [("DEVTEAM_PUBLIC_DATA_DIR", "raw"), ("DEVTEAM_HIDDEN_DATA_DIR", ".")],
+    ids=["public is the raw folder", "hidden holds the raw folder"],
+)
+def test_an_output_folder_that_is_or_holds_the_raw_folder_is_refused(
+    folders, monkeypatch, capsys, variable, folder
+) -> None:
+    monkeypatch.setenv(variable, str((folders / folder).resolve()))
+    before = snapshot(folders / "raw")
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert "holds the raw data folder" in capsys.readouterr().err
+    assert snapshot(folders / "raw") == before
+    assert entries(folders) == ["raw"]
+
+
 def test_the_public_and_the_hidden_folder_must_differ(folders, monkeypatch, capsys) -> None:
     monkeypatch.setenv("DEVTEAM_HIDDEN_DATA_DIR", str(folders / "public"))
 
