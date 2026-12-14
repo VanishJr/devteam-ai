@@ -336,6 +336,48 @@ def test_the_self_check_finds_a_line_of_the_reference_solution() -> None:
     assert problems == ["task 2: a line of a hidden test or reference solution"]
 
 
+def test_only_the_signature_lines_of_the_reference_may_appear_in_public_text() -> None:
+    reference = (
+        "def add_numbers(\n"
+        "    first_number,\n"
+        "    second_number_to_add=0\n"  # 20 characters or more, and no comma
+        "):\n"
+        "    total_of_both_numbers = first_number + second_number_to_add\n"
+        "    return total_of_both_numbers\n"
+    )
+    sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], [])}
+    result = split.split_records(sanitized, [PlusTask(2, reference, SCRIPT)])
+    body_line = "total_of_both_numbers = first_number + second_number_to_add"
+
+    public_record = result.public[0].model_dump_json()
+    leaking_record = public_json(f"Add, like {body_line} does.")
+
+    assert result.public[0].signature.parameters == ["first_number", "second_number_to_add=0"]
+    assert split.public_record_problems({2: public_record}, result.hidden) == []
+    assert split.public_record_problems({2: leaking_record}, result.hidden) == [
+        "task 2: a line of a hidden test or reference solution"
+    ]
+
+
+def test_a_decorator_in_the_body_of_the_entry_point_is_still_checked() -> None:
+    reference = (
+        "import functools\n"
+        "def add_numbers(a, b):\n"
+        "    @functools.lru_cache(maxsize=None)\n"
+        "    def total(x, y):\n"
+        "        return x + y\n"
+        "    return total(a, b)\n"
+    )
+    sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], [])}
+    result = split.split_records(sanitized, [PlusTask(2, reference, SCRIPT)])
+
+    problems = split.public_record_problems(
+        {2: public_json("Add, with @functools.lru_cache(maxsize=None) on top.")}, result.hidden
+    )
+
+    assert problems == ["task 2: a line of a hidden test or reference solution"]
+
+
 def test_the_self_check_finds_a_line_of_the_tasks_own_test_script() -> None:
     result = split.split_records(SANITIZED, PLUS, marker=numbered_markers())
 

@@ -279,24 +279,45 @@ def split_records(
 # --- Checking the public output ---
 
 
-def code_lines(source: str) -> list[str]:
-    """Return the stripped lines of `source` that are code, not comments or docstrings."""
+def signature_lines(module: ast.Module, entry_point: str) -> set[int]:
+    """Return the numbers of the lines that hold the def of the top-level `entry_point`.
+
+    They run from the `def` line to the line before the first statement of the body, or
+    before that statement's decorators. A one-line `def f(x): return x` gives none: its
+    line also holds body code.
+    """
+    functions = {node.name: node for node in module.body if isinstance(node, ast.FunctionDef)}
+    function = functions.get(entry_point)
+    if function is None:
+        return set()
+    first = function.body[0]
+    decorators = getattr(first, "decorator_list", [])
+    body_start = min([first.lineno, *(decorator.lineno for decorator in decorators)])
+    return set(range(function.lineno, body_start))
+
+
+def code_lines(source: str, entry_point: str | None = None) -> list[str]:
+    """Return the stripped lines of `source` that are code, not comments or docstrings.
+
+    With `entry_point`, the def lines of that function are left out as well: they hold
+    the signature, which is public (protocol, section 9). Its body still counts.
+    """
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        docstring_lines: set[int] = set()
+        skipped: set[int] = set()
     else:
-        docstring_lines = set()
+        skipped = signature_lines(tree, entry_point) if entry_point else set()
         for node in ast.walk(tree):
             body = getattr(node, "body", None)
             if isinstance(body, list) and body and isinstance(body[0], ast.Expr):
                 value = body[0].value
                 if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                    docstring_lines.update(range(body[0].lineno, body[0].end_lineno + 1))
+                    skipped.update(range(body[0].lineno, body[0].end_lineno + 1))
     lines = []
     for number, line in enumerate(source.splitlines(), start=1):
         stripped = line.strip()
-        if stripped and not stripped.startswith("#") and number not in docstring_lines:
+        if stripped and not stripped.startswith("#") and number not in skipped:
             lines.append(stripped)
     return lines
 
@@ -322,14 +343,15 @@ def public_record_problems(
     it has a field other than task_id, text and signature; if a line starts with `assert`;
     if it holds a marker; or if it holds a hidden line of MIN_LEAK_CHARS or more: an
     original assert or a code line of a reference solution (of any task), or a code line of
-    its own task's MBPP+ test script. The problems name the task and the kind of problem,
-    never the content.
+    its own task's MBPP+ test script. The def lines of a reference's entry point hold the
+    public signature and do not count ("other than the signature line", protocol, section
+    9). The problems name the task and the kind of problem, never the content.
     """
     shared_lines = set()
     own_lines: dict[int, set[str]] = {}
     for record in hidden:
         shared_lines.update(line.strip() for line in record.asserts)
-        shared_lines.update(code_lines(record.reference_solution))
+        shared_lines.update(code_lines(record.reference_solution, record.entry_point))
         own_lines[record.task_id] = set(code_lines(record.plus_test))
 
     problems = []
