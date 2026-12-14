@@ -24,7 +24,8 @@ How a task is split:
 3. A new marker per hidden record (`new_marker`).
 4. `public_record_problems` checks every public record as it will be written. Only if
    there is no problem are both folders replaced, each as a whole, so no record of an
-   earlier split stays behind.
+   earlier split stays behind. `write_folders` checks both folders and writes both new
+   versions before it replaces either, so a failure there leaves both as they were.
 
 Requirements (docs/requirements.md): D1, N4.
 """
@@ -35,6 +36,7 @@ import re
 import secrets
 import shutil
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -61,6 +63,8 @@ MARKER_PREFIX = "devteam-marker-"
 # A hidden line this long must not appear in public text (protocol, section 9).
 MIN_LEAK_CHARS = 20
 PUBLIC_KEYS = {"task_id", "text", "signature"}
+# The only file names the split writes into its folders.
+SPLIT_FILE = re.compile(rf"[1-9][0-9]*\.json|{re.escape(EXCLUDED_FILE)}")
 
 
 class SplitError(Exception):
@@ -364,30 +368,56 @@ def check_output_folder(folder: Path, raw_dir: Path) -> None:
         raise SplitError(f"{folder} holds the raw data folder; choose another output folder")
 
 
-def replace_folder(folder: Path, files: Mapping[str, str]) -> None:
-    """Make `folder` hold exactly `files` (name to text), replacing what was there.
+def check_split_folder(folder: Path) -> None:
+    """Refuse a folder that holds anything but files the split writes.
 
-    The files are written to `<folder>.new` first, which then takes the folder's place.
-    A folder that holds anything but `.json` files was not written by the split and is
-    left alone.
+    The split replaces its folders as a whole, so it must not take over a folder with
+    somebody else's files in it: only `<task_id>.json` and `excluded.json` may be there.
     """
-    if folder.exists():
-        foreign = [path.name for path in folder.iterdir() if path.suffix != ".json"]
-        if foreign:
-            raise SplitError(f"{folder} holds files that the split did not write: {foreign[:3]}")
-    new = folder.with_name(folder.name + ".new")
-    old = folder.with_name(folder.name + ".old")
-    for leftover in (new, old):
-        if leftover.exists():
-            shutil.rmtree(leftover)
-    new.mkdir(parents=True)
-    for name, text in files.items():
-        (new / name).write_text(text, encoding="utf-8")
-    if folder.exists():
-        folder.rename(old)
-    new.rename(folder)
-    if old.exists():
-        shutil.rmtree(old)
+    if not folder.exists():
+        return
+    foreign = sorted(
+        path.name
+        for path in folder.iterdir()
+        if not (path.is_file() and SPLIT_FILE.fullmatch(path.name))
+    )
+    if foreign:
+        raise SplitError(f"{folder} holds files that the split did not write: {foreign[:3]}")
+
+
+def write_folders(contents: Mapping[Path, Mapping[str, str]]) -> None:
+    """Make each folder hold exactly its files (name to text), replacing what was there.
+
+    1. Every folder is checked (`check_split_folder`), and every new version is written
+       into a work folder of its own next to it, `.<name>.split-<random>/new`. If anything
+       fails here, no folder has been replaced.
+    2. Then, one folder after the other, the folder moves into its work folder as `old`
+       and `new` takes its place.
+
+    The work folders are removed at the end, whatever happened. If a swap stopped halfway,
+    the old folder is moved back first. Step 2 only renames folders inside one parent
+    folder; if it fails for the second folder, the first one has already been replaced.
+    """
+    for folder in contents:
+        check_split_folder(folder)
+    work_folders: dict[Path, Path] = {}
+    try:
+        for folder, files in contents.items():
+            folder.parent.mkdir(parents=True, exist_ok=True)
+            work = Path(tempfile.mkdtemp(dir=folder.parent, prefix=f".{folder.name}.split-"))
+            work_folders[folder] = work
+            (work / "new").mkdir()
+            for name, text in files.items():
+                (work / "new" / name).write_text(text, encoding="utf-8")
+        for folder, work in work_folders.items():
+            if folder.exists():
+                folder.rename(work / "old")
+            (work / "new").rename(folder)
+    finally:
+        for folder, work in work_folders.items():
+            if (work / "old").exists() and not folder.exists():
+                (work / "old").rename(folder)  # the swap stopped halfway: put the old one back
+            shutil.rmtree(work)
 
 
 def read_raw_file(raw_dir: Path, file: RawFile) -> Path:
@@ -433,10 +463,12 @@ def main(with_signatures: bool = True) -> int:
         }
         excluded = [{"task_id": item.task_id, "reason": item.reason} for item in result.excluded]
         hidden_files[EXCLUDED_FILE] = json.dumps(excluded, indent=2) + "\n"
-        replace_folder(
-            public_dir, {f"{task_id}.json": text for task_id, text in public_files.items()}
+        write_folders(
+            {
+                public_dir: {f"{task_id}.json": text for task_id, text in public_files.items()},
+                hidden_dir: hidden_files,
+            }
         )
-        replace_folder(hidden_dir, hidden_files)
     except (SplitError, OSError) as error:
         print(f"devteam data split: error: {error}", file=sys.stderr)
         return 1
