@@ -336,7 +336,9 @@ def code_lines(source: str, entry_point: str | None = None) -> list[str]:
                 if isinstance(value, ast.Constant) and isinstance(value.value, str):
                     skipped.update(range(body[0].lineno, body[0].end_lineno + 1))
     lines = []
-    for number, line in enumerate(source.splitlines(), start=1):
+    # Split only where Python ends a line, so the numbers match those of `ast`:
+    # str.splitlines() also splits at characters such as \x0c or   inside a string.
+    for number, line in enumerate(re.split(r"\r\n|\r|\n", source), start=1):
         stripped = line.strip()
         if stripped and not stripped.startswith("#") and number not in skipped:
             lines.append(stripped)
