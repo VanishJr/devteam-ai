@@ -568,9 +568,19 @@ def read_raw_file(raw_dir: Path, file: RawFile) -> Path:
 
 def main(with_signatures: bool = True) -> int:
     """Run `devteam data split`: print a summary and return the exit code."""
-    raw_dir = RawDataSettings().raw_data_dir
-    public_dir = Settings().public_data_dir
-    hidden_dir = HiddenDataSettings().hidden_data_dir
+    try:
+        raw_dir = RawDataSettings().raw_data_dir
+        public_dir = Settings().public_data_dir
+        hidden_dir = HiddenDataSettings().hidden_data_dir
+    # As in `devteam data fetch`: ValidationError (an invalid value) is a ValueError, as is a
+    # .env that is not UTF-8; OSError: a .env that cannot be read. Settings hold no task data.
+    except (ValueError, OSError) as error:
+        print(
+            f"devteam data split: error: could not read the settings from .env or the "
+            f"environment: {error}",
+            file=sys.stderr,
+        )
+        return 1
     try:
         for folder in (public_dir, hidden_dir):
             check_output_folder(folder, raw_dir)
