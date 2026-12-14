@@ -1,0 +1,419 @@
+"""B-05: `devteam data split` writes public and hidden records and keeps them apart.
+
+Every record here is made up: the real data is not available in CI, and assistants do not
+read it (AGENTS.md rule 1). The code strings are only parsed with `ast`, never run.
+"""
+
+import hashlib
+import json
+import re
+
+import pyarrow
+import pyarrow.parquet
+import pytest
+
+from devteam import cli
+from devteam.benchmark import fetch, public, split
+from devteam.benchmark.split import PlusTask, SanitizedTask
+from devteam.config import REPO_ROOT
+from devteam.domain.models import PublicTask
+from devteam.scoring.hidden_store import HiddenRecord
+
+ADD = '''def add_numbers(a: int, b: int = 0) -> int:
+    """Add two numbers and give back their total."""
+    return a + b
+'''
+REPEAT = """def _times(word, n):
+    return word * n
+
+
+def repeat_word(word, /, times=2, *, sep: str = "") -> str:
+    return sep.join(_times(word, 1) for _ in range(times))
+"""
+SCRIPT = (
+    "import numpy as np\n"
+    "for a, b, expected in [(1, 2, 3)]:\n"
+    "    assert add_numbers(a, b) == expected\n"
+)
+
+SANITIZED = {
+    2: SanitizedTask(
+        2, "Write a function that adds two numbers.", ["assert add_numbers(1, 2) == 3"], []
+    ),
+    3: SanitizedTask(
+        3, "Write a function that repeats a word.", ["assert repeat_word('ab') == 'abab'"], []
+    ),
+    4: SanitizedTask(4, "Write a function that does nothing.", ["assert other(1) == 1"], []),
+}
+PLUS = [
+    PlusTask(3, REPEAT, "assert repeat_word('x', 3) == 'xxx'\n"),
+    PlusTask(2, ADD, SCRIPT),
+    PlusTask(4, ADD, SCRIPT),  # the asserts call `other`, which the reference does not define
+    PlusTask(9, ADD, SCRIPT),  # not in MBPP-sanitized
+]
+
+
+def numbered_markers():
+    count = iter(range(1, 1000))
+    return lambda: f"devteam-marker-{next(count):032x}"
+
+
+# --- Raw files and settings for running the whole command ---
+
+
+def made_up_raw_file(path, name: str) -> fetch.RawFile:
+    data = path.read_bytes()
+    return fetch.RawFile(
+        name=name,
+        url=f"https://example.invalid/{name}",
+        size=len(data),
+        sha256=hashlib.sha256(data).hexdigest(),
+    )
+
+
+@pytest.fixture
+def folders(tmp_path, monkeypatch):
+    """Made-up raw files in a temporary raw folder, and output folders next to it."""
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    sanitized_rows = [
+        {
+            "task_id": task.task_id,
+            "prompt": task.text,
+            "test_list": task.asserts,
+            "test_imports": task.test_imports,
+            "code": "not used",
+            "source_file": "made up",
+        }
+        for task in SANITIZED.values()
+    ]
+    (raw / "sanitized.json").write_text(json.dumps(sanitized_rows), encoding="utf-8")
+    plus_rows = [
+        {"task_id": task.task_id, "code": task.reference, "test": task.test_script, "prompt": ""}
+        for task in PLUS
+    ]
+    pyarrow.parquet.write_table(pyarrow.Table.from_pylist(plus_rows), raw / "plus.parquet")
+    sources = (
+        made_up_raw_file(raw / "sanitized.json", "sanitized.json"),
+        made_up_raw_file(raw / "plus.parquet", "plus.parquet"),
+    )
+    monkeypatch.setattr(split, "SOURCES", sources)
+    monkeypatch.setenv("DEVTEAM_RAW_DATA_DIR", str(raw))
+    monkeypatch.setenv("DEVTEAM_PUBLIC_DATA_DIR", str(tmp_path / "public"))
+    monkeypatch.setenv("DEVTEAM_HIDDEN_DATA_DIR", str(tmp_path / "hidden"))
+    return tmp_path
+
+
+def json_files(folder) -> dict[str, dict]:
+    return {path.name: json.loads(path.read_text()) for path in sorted(folder.iterdir())}
+
+
+# --- Criterion: public and hidden records go to separate folders ---
+
+
+def test_public_and_hidden_records_go_to_separate_folders() -> None:
+    result = split.split_records(SANITIZED, PLUS, marker=numbered_markers())
+
+    assert [task.task_id for task in result.public] == [2, 3]
+    assert [record.task_id for record in result.hidden] == [2, 3]
+    first = result.public[0]
+    assert first.text == "Write a function that adds two numbers."
+    hidden = result.hidden[0]
+    assert hidden.entry_point == "add_numbers"
+    assert hidden.asserts == ["assert add_numbers(1, 2) == 3"]
+    assert hidden.reference_solution.endswith(ADD)
+    assert hidden.plus_test.endswith(SCRIPT)
+
+
+def test_the_command_splits_made_up_raw_files(folders, capsys) -> None:
+    exit_code = cli.main(["data", "split"])
+
+    assert exit_code == 0, capsys.readouterr().err
+    public_files = json_files(folders / "public")
+    hidden_files = json_files(folders / "hidden")
+    assert sorted(public_files) == ["2.json", "3.json"]
+    assert sorted(hidden_files) == ["2.json", "3.json", "excluded.json"]
+    for record in public_files.values():
+        assert set(record) == {"task_id", "text", "signature"}  # PublicTask, nothing more
+        PublicTask.model_validate(record)
+    for name in ["2.json", "3.json"]:
+        HiddenRecord.model_validate(hidden_files[name])
+
+
+def test_written_public_records_load_through_the_public_module(folders) -> None:
+    assert cli.main(["data", "split"]) == 0
+
+    task = public.load_public_task(3)
+
+    assert task.signature is not None
+    assert task.signature.name == "repeat_word"
+
+
+# --- Criterion: the signature comes from the reference solution, found with ast ---
+
+
+def test_the_signature_comes_from_the_function_the_tests_call() -> None:
+    result = split.split_records(SANITIZED, PLUS, marker=numbered_markers())
+
+    signatures = {task.task_id: task.signature for task in result.public}
+    assert signatures[2].name == "add_numbers"
+    assert signatures[3].name == "repeat_word"  # not the helper _times that it calls
+
+
+def test_annotations_and_docstrings_are_dropped_and_defaults_kept() -> None:
+    result = split.split_records(SANITIZED, PLUS, marker=numbered_markers())
+
+    signatures = {task.task_id: task.signature for task in result.public}
+    assert signatures[2].parameters == ["a", "b=0"]
+    assert signatures[3].parameters == ["word", "/", "times=2", "*", 'sep=""']
+    assert "Add two numbers" not in json.dumps([task.model_dump() for task in result.public])
+
+
+@pytest.mark.parametrize(
+    ("source", "parameters"),
+    [
+        ("def f(*args, key=None, **options): pass", ["*args", "key=None", "**options"]),
+        ("def f(items: list[int] = [1, 2]) -> None: pass", ["items=[1, 2]"]),
+        ("def f(a, b, /): pass", ["a", "b", "/"]),
+    ],
+)
+def test_every_kind_of_parameter_is_written_as_in_the_def_line(source, parameters) -> None:
+    function = split.find_entry_point(source, ["assert f(1)"])
+
+    assert split.parameters_of(function, source) == parameters
+
+
+# --- Criterion: tasks without a signature are excluded with a reason; the count is reported ---
+
+
+@pytest.mark.parametrize(
+    ("reference", "asserts", "reason"),
+    [
+        ("def f(:\n", ["assert f(1) == 1"], "the reference solution does not parse"),
+        (ADD, ["assert other(1) == 1"], "the tests call no top-level function"),
+        (
+            ADD + "\ndef f(x):\n    return x\n",
+            ["assert add_numbers(f(1), 1) == 2"],
+            "more than one",
+        ),
+        (ADD, ["assert add_numbers(1, 2 == 3"], "an original assert does not parse"),
+        (
+            "class Box:\n    def add_numbers(self):\n        pass\n",
+            ["assert add_numbers()"],
+            "no top",
+        ),
+    ],
+)
+def test_tasks_without_a_signature_are_excluded_with_a_reason(reference, asserts, reason) -> None:
+    sanitized = {5: SanitizedTask(5, "Made-up task.", asserts, [])}
+
+    result = split.split_records(sanitized, [PlusTask(5, reference, SCRIPT)])
+
+    assert result.public == [] and result.hidden == []
+    assert len(result.excluded) == 1
+    assert result.excluded[0].task_id == 5
+    assert reason in result.excluded[0].reason
+
+
+def test_a_task_missing_from_mbpp_sanitized_is_excluded() -> None:
+    result = split.split_records(SANITIZED, PLUS)
+
+    assert {item.task_id: item.reason for item in result.excluded} == {
+        4: "the tests call no top-level function of the reference solution",
+        9: "the task is not in MBPP-sanitized",
+    }
+
+
+def test_the_command_reports_the_counts(folders, capsys) -> None:
+    assert cli.main(["data", "split"]) == 0
+
+    output = capsys.readouterr().out
+    assert "Read 4 MBPP+ tasks and 3 MBPP-sanitized tasks." in output
+    assert "Wrote 2 public records" in output
+    assert "Excluded 2 task(s)" in output
+    assert "   1  the task is not in MBPP-sanitized" in output
+    excluded = json.loads((folders / "hidden" / "excluded.json").read_text())
+    assert [item["task_id"] for item in excluded] == [4, 9]
+
+
+# --- Criterion: every hidden record gets a unique random marker line ---
+
+
+def test_every_hidden_record_has_its_own_marker() -> None:
+    result = split.split_records(SANITIZED, PLUS)  # the real, random markers
+
+    markers = [record.marker for record in result.hidden]
+    assert len(set(markers)) == len(markers)
+    for record in result.hidden:
+        assert re.fullmatch(r"devteam-marker-[0-9a-f]{32}", record.marker)
+        assert record.reference_solution.startswith(f"# {record.marker}\n")
+        assert record.plus_test.startswith(f"# {record.marker}\n")
+
+
+def test_a_new_split_draws_new_markers() -> None:
+    first = split.split_records(SANITIZED, PLUS)
+    second = split.split_records(SANITIZED, PLUS)
+
+    assert {r.marker for r in first.hidden}.isdisjoint({r.marker for r in second.hidden})
+
+
+# --- Criterion: the command checks its own output ---
+
+
+def public_json(text: str, **extra) -> str:
+    record = {"task_id": 2, "text": text, "signature": None} | extra
+    return json.dumps(record)
+
+
+@pytest.mark.parametrize(
+    ("public_text", "problem"),
+    [
+        (public_json("Add.", tests=["assert add_numbers(1, 2) == 3"]), "a field other than"),
+        (public_json("Add.\nassert add_numbers(9, 9) == 18"), "starts with assert"),
+        (public_json("Add. devteam-marker-" + "0" * 32), "a leak marker"),
+        (public_json("Add, like: assert add_numbers(1, 2) == 3."), "a line of a hidden test"),
+        (public_json("Hint: return a + b if a > 0 else b"), None),  # not a hidden line
+        (public_json("Add.\nassertions are welcome."), None),  # the word, not a statement
+        (public_json("Add, as in  return a + b  only."), None),  # under 20 characters
+        (public_json("Add two numbers and give back their total."), None),  # docstring, not code
+    ],
+    ids=[
+        "test field",
+        "assert",
+        "marker",
+        "hidden test line",
+        "clean",
+        "word assertion",
+        "short",
+        "docstring",
+    ],
+)
+def test_the_self_check_rejects_tests_solutions_and_markers(public_text, problem) -> None:
+    result = split.split_records(SANITIZED, PLUS, marker=numbered_markers())
+
+    problems = split.public_record_problems({2: public_text}, result.hidden)
+
+    if problem is None:
+        assert problems == []
+    else:
+        assert len(problems) == 1
+        assert problems[0].startswith("task 2: ")
+        assert problem in problems[0]
+
+
+def test_the_self_check_finds_a_line_of_the_reference_solution() -> None:
+    reference = "def add_numbers(a, b):\n    total_of_both_numbers = a + b\n    return total\n"
+    sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], [])}
+    result = split.split_records(sanitized, [PlusTask(2, reference, SCRIPT)])
+
+    problems = split.public_record_problems(
+        {2: public_json("Add: total_of_both_numbers = a + b")}, result.hidden
+    )
+
+    assert problems == ["task 2: a line of a hidden test or reference solution"]
+
+
+def test_nothing_is_written_when_the_self_check_fails(folders, monkeypatch, capsys) -> None:
+    leaking = dict(SANITIZED)
+    asserts = ["assert add_numbers(1, 2) == 3"]
+    leaking[2] = SanitizedTask(2, "Add.\nassert add_numbers(1, 2) == 3", asserts, [])
+    monkeypatch.setattr(split, "read_sanitized", lambda path: leaking)
+
+    exit_code = cli.main(["data", "split"])
+
+    error = capsys.readouterr().err
+    assert exit_code == 1
+    assert "self-check found 2 problem(s)" in error
+    assert "task 2: a line that starts with assert" in error
+    assert "task 2: a line of a hidden test or reference solution" in error
+    assert "add_numbers(1, 2)" not in error  # the message never shows content
+    assert not (folders / "public").exists()
+    assert not (folders / "hidden").exists()
+
+
+def test_a_new_split_leaves_no_record_of_an_earlier_one(folders, monkeypatch) -> None:
+    (folders / "public").mkdir()
+    (folders / "public" / "77.json").write_text("{}")
+
+    assert cli.main(["data", "split"]) == 0
+
+    assert sorted(path.name for path in (folders / "public").iterdir()) == ["2.json", "3.json"]
+
+
+def test_a_folder_with_files_the_split_did_not_write_is_left_alone(folders, capsys) -> None:
+    (folders / "public").mkdir()
+    (folders / "public" / "notes.txt").write_text("mine")
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert "files that the split did not write" in capsys.readouterr().err
+    assert (folders / "public" / "notes.txt").read_text() == "mine"
+
+
+def test_raw_files_that_do_not_match_their_checksum_are_refused(folders, capsys) -> None:
+    (folders / "raw" / "sanitized.json").write_text("[]")
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert "Run `uv run devteam data fetch` first." in capsys.readouterr().err
+
+
+# --- Criterion: the split can write public records without signatures ---
+
+
+def test_the_fallback_writes_public_records_without_signatures(folders) -> None:
+    assert cli.main(["data", "split", "--no-signatures"]) == 0
+
+    public_files = json_files(folders / "public")
+    hidden_files = json_files(folders / "hidden")
+    assert [record["signature"] for record in public_files.values()] == [None, None]
+    assert hidden_files["2.json"]["entry_point"] == "add_numbers"
+    assert sorted(public_files) == ["2.json", "3.json"]  # the same tasks as with signatures
+
+
+# --- Criterion: the command never writes to splits/ ---
+
+
+def splits_fingerprint() -> dict[str, str]:
+    return {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(split.SPLITS_DIR.iterdir())
+    }
+
+
+def test_splits_folder_is_unchanged_after_a_split(folders) -> None:
+    before = splits_fingerprint()
+
+    assert cli.main(["data", "split"]) == 0
+
+    assert splits_fingerprint() == before
+
+
+@pytest.mark.parametrize("variable", ["DEVTEAM_PUBLIC_DATA_DIR", "DEVTEAM_HIDDEN_DATA_DIR"])
+def test_an_output_folder_inside_splits_is_refused(folders, monkeypatch, capsys, variable) -> None:
+    monkeypatch.setenv(variable, str(REPO_ROOT / "splits" / "records"))
+    before = splits_fingerprint()
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert "inside splits/" in capsys.readouterr().err
+    assert splits_fingerprint() == before
+
+
+def test_an_output_folder_in_the_repository_outside_data_is_refused(
+    folders, monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("DEVTEAM_HIDDEN_DATA_DIR", str(REPO_ROOT / "hidden-records"))
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert "not under data/" in capsys.readouterr().err
+    assert not (REPO_ROOT / "hidden-records").exists()
+
+
+def test_the_public_and_the_hidden_folder_must_differ(folders, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("DEVTEAM_HIDDEN_DATA_DIR", str(folders / "public"))
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert "separate folders" in capsys.readouterr().err
