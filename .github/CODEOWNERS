@@ -1,4 +1,4 @@
-# Guarded paths need a second reviewer (backlog B-02, implementation plan section 6).
+# Guarded paths need a second reviewer (backlog B-02, implementation plan section 7).
 # Each line: path, then the people who can approve changes to it.
 
 /src/devteam/scoring/        @GreenDEins @VanishJr @Waiyan172
