@@ -219,7 +219,7 @@ held-out.
 
 ### B-10 · Domain types, events and the engine with variant configurations · P0
 
-**Owner:** unassigned · **Issue:** #10 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Ivan · **Issue:** #10 · **PR:** #52, #57, #61, #69 · **Closed:** – · **Done by:** Ivan (state machine and variant configurations, handoff types and task view, event types, engine and scoring check)
 
 **Why:** every later item builds on these types, and events cannot be changed once written.
 
