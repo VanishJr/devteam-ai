@@ -510,7 +510,7 @@ def test_raw_files_that_do_not_match_their_checksum_are_refused(folders, capsys)
     assert "Run `uv run devteam data fetch` first." in capsys.readouterr().err
 
 
-# --- Errors and exclusions hold no task content ---
+# --- Raw files the split refuses, and records it excludes; no message holds task content ---
 
 HIDDEN_TEXT = "made-up hidden text"
 
@@ -549,6 +549,32 @@ def test_a_raw_file_in_the_wrong_format_is_refused_without_its_content(
 
     assert "does not have the expected format" in str(caught.value)
     assert HIDDEN_TEXT not in str(caught.value)
+
+
+def write_sanitized_with_task_2_twice(path) -> None:
+    row = {"task_id": 2, "prompt": "Add.", "test_list": [], "test_imports": []}
+    path.write_text(json.dumps([row, row | {"prompt": "Add again."}]))
+
+
+def write_plus_with_task_2_twice(path) -> None:
+    row = {"task_id": 2, "code": ADD, "test": SCRIPT}
+    pyarrow.parquet.write_table(pyarrow.Table.from_pylist([row, row]), path)
+
+
+@pytest.mark.parametrize(
+    ("read", "write"),
+    [
+        (split.read_sanitized, write_sanitized_with_task_2_twice),
+        (split.read_plus, write_plus_with_task_2_twice),
+    ],
+    ids=["sanitized", "MBPP+"],
+)
+def test_a_task_id_that_appears_twice_in_a_raw_file_is_refused(tmp_path, read, write) -> None:
+    path = tmp_path / "raw-file"
+    write(path)
+
+    with pytest.raises(split.SplitError, match=r"task IDs more than once: \[2\]"):
+        read(path)
 
 
 def test_a_task_with_an_invalid_hidden_record_is_excluded() -> None:
