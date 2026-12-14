@@ -22,7 +22,7 @@ from devteam import cli
 from devteam.benchmark import fetch, public, split
 from devteam.benchmark.split import PlusTask, SanitizedTask
 from devteam.config import REPO_ROOT
-from devteam.domain.models import PublicTask
+from devteam.domain.models import MAX_PARAMETER_CHARS, PublicTask
 from devteam.scoring.hidden_store import HiddenRecord
 
 ADD = '''def add_numbers(a: int, b: int = 0) -> int:
@@ -139,7 +139,8 @@ def entries(root) -> list[str]:
 # --- Criterion: public and hidden records go to separate folders ---
 
 
-def test_public_and_hidden_records_go_to_separate_folders() -> None:
+def test_each_task_gets_a_public_and_a_hidden_record() -> None:
+    # The folders themselves: test_the_command_splits_made_up_raw_files.
     result = split.split_records(SANITIZED, PLUS, marker=numbered_markers())
 
     assert [task.task_id for task in result.public] == [2, 3]
@@ -230,6 +231,11 @@ def test_every_kind_of_parameter_is_written_as_in_the_def_line(source, parameter
             ["assert add_numbers()"],
             "no top",
         ),
+        (
+            f'def add_numbers(a, b="{"x" * MAX_PARAMETER_CHARS}"):\n    return a + b\n',
+            ["assert add_numbers(1, 2) == 3"],
+            "the signature is not a valid def line",
+        ),
     ],
 )
 def test_tasks_without_a_signature_are_excluded_with_a_reason(reference, asserts, reason) -> None:
@@ -241,6 +247,17 @@ def test_tasks_without_a_signature_are_excluded_with_a_reason(reference, asserts
     assert len(result.excluded) == 1
     assert result.excluded[0].task_id == 5
     assert reason in result.excluded[0].reason
+
+
+def test_a_task_with_an_empty_text_is_excluded() -> None:
+    sanitized = {2: SanitizedTask(2, "", ["assert add_numbers(1, 2) == 3"], [])}
+
+    result = split.split_records(sanitized, [PlusTask(2, ADD, SCRIPT)])
+
+    assert result.public == [] and result.hidden == []
+    assert [(item.task_id, item.reason) for item in result.excluded] == [
+        (2, "the public record is not valid")
+    ]
 
 
 def test_a_task_missing_from_mbpp_sanitized_is_excluded() -> None:
@@ -515,8 +532,16 @@ def test_a_hidden_line_counts_from_20_characters(line, found) -> None:
             "    return a + b\n",
             '"Add."; LOOKUP_TABLE_OF_ANSWERS = {1: 2}',
         ),
+        (
+            'def add_numbers(a, b): "Add."; return a + b + 100000000000\n',
+            'def add_numbers(a, b): "Add."; return a + b + 100000000000',
+        ),
     ],
-    ids=["string at the start of an if block", "code on the line of a docstring"],
+    ids=[
+        "string at the start of an if block",
+        "code on the line of a docstring",
+        "docstring on the def line",
+    ],
 )
 def test_only_lines_that_hold_nothing_but_a_docstring_are_left_out(reference, hidden_line) -> None:
     sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], [])}
@@ -527,6 +552,24 @@ def test_only_lines_that_hold_nothing_but_a_docstring_are_left_out(reference, hi
     )
 
     assert problems == ["task 2: a line of a hidden test or reference solution"]
+
+
+def test_comment_lines_of_a_reference_are_not_hidden_code() -> None:
+    # Below the first statement: lines between the def line and it are signature lines.
+    reference = (
+        "def add_numbers(a, b):\n"
+        "    total = a + b\n"
+        "    # Give back their total as a number.\n"
+        "    return total\n"
+    )
+    sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], [])}
+    result = split.split_records(sanitized, [PlusTask(2, reference, SCRIPT)])
+
+    problems = split.public_record_problems(
+        {2: public_json("Add. # Give back their total as a number.")}, result.hidden
+    )
+
+    assert problems == []
 
 
 def test_the_lines_of_a_docstring_are_not_hidden_code() -> None:
@@ -853,6 +896,14 @@ def test_leftovers_are_found_whatever_the_case_of_their_name(folders, capsys) ->
     assert snapshot(folders) == before
 
 
+def test_an_output_folder_whose_parent_is_missing_is_created(folders, monkeypatch) -> None:
+    monkeypatch.setenv("DEVTEAM_PUBLIC_DATA_DIR", str(folders / "new" / "public"))
+
+    assert cli.main(["data", "split"]) == 0
+
+    assert entries(folders / "new" / "public") == ["2.json", "3.json"]
+
+
 def test_folders_next_to_the_output_folders_are_left_alone(folders) -> None:
     neighbours = ["hidden.old", "public.new", "public.old"]
     for name in neighbours:
@@ -914,6 +965,11 @@ def write_sanitized_with_task_id(task_id):
     return write
 
 
+def write_sanitized_without_test_list(path) -> None:
+    row = {"task_id": 2, "prompt": HIDDEN_TEXT, "test_imports": []}
+    path.write_text(json.dumps([row]))
+
+
 def write_plus_with_a_float_task_id(path) -> None:
     row = {"task_id": 2.0, "code": ADD, "test": HIDDEN_TEXT}
     pyarrow.parquet.write_table(pyarrow.Table.from_pylist([row]), path)
@@ -930,6 +986,7 @@ def write_plus_with_a_float_task_id(path) -> None:
         (split.read_sanitized, write_sanitized_with_task_id(2.9)),
         (split.read_sanitized, write_sanitized_with_task_id(True)),
         (split.read_plus, write_plus_with_a_float_task_id),
+        (split.read_sanitized, write_sanitized_without_test_list),
     ],
     ids=[
         "sanitized not UTF-8",
@@ -939,6 +996,7 @@ def write_plus_with_a_float_task_id(path) -> None:
         "sanitized task_id 2.9",
         "sanitized task_id true",
         "MBPP+ task_id 2.0",
+        "sanitized row without a key",
     ],
 )
 def test_a_raw_file_in_the_wrong_format_is_refused_without_its_content(
