@@ -79,4 +79,7 @@ The code and documents in this repository are released under the [MIT License](L
 
 MBPP is released under CC-BY-4.0 and MBPP+ under Apache-2.0. Neither dataset is stored in this
 repository: `uv run devteam data fetch` downloads both at pinned revisions into the gitignored
-`data/raw/` folder and checks their SHA-256 checksums. See the license review in the proposal.
+`data/raw/` folder and checks their SHA-256 checksums. `uv run devteam data split` then writes
+what agents may see (task text and function signature) to `data/public/`, and the tests and
+reference solutions, each record with a leak marker, to `data/hidden/`. See the license review in
+the proposal.
