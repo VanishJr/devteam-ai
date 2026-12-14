@@ -52,7 +52,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-02 · Repository housekeeping · P1
 
-**Owner:** unassigned · **Issue:** #2 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Wai Yan · **Issue:** #2 · **PR:** #49, #64 · **Closed:** – · **Done by:** Wai Yan (CODEOWNERS), Ivan (license, issues, labels and milestones)
 
 **Why:** the instructor expects visible, continuous development by all three members.
 
