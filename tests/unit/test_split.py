@@ -381,6 +381,25 @@ def test_a_decorator_in_the_body_of_the_entry_point_is_still_checked() -> None:
     assert problems == ["task 2: a line of a hidden test or reference solution"]
 
 
+@pytest.mark.parametrize("character", [" ", "\x0c", "\x85"], ids=["U+2028", "FF", "NEL"])
+def test_line_breaks_inside_strings_do_not_shift_the_checked_lines(character) -> None:
+    # Python does not end a line at these characters; str.splitlines() does.
+    reference = (
+        f'NOTE = "first{character}second"\n'
+        "LOOKUP_TABLE_OF_ANSWERS = {1: 2}\n"
+        "def add_numbers(a, b):\n"
+        "    return a + b\n"
+    )
+    sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], [])}
+    result = split.split_records(sanitized, [PlusTask(2, reference, SCRIPT)])
+
+    problems = split.public_record_problems(
+        {2: public_json("Add, using LOOKUP_TABLE_OF_ANSWERS = {1: 2} here.")}, result.hidden
+    )
+
+    assert problems == ["task 2: a line of a hidden test or reference solution"]
+
+
 def test_the_self_check_finds_a_line_of_the_tasks_own_test_script() -> None:
     result = split.split_records(SANITIZED, PLUS, marker=numbered_markers())
 
