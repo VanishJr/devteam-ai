@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import sys
+import warnings
 from pathlib import Path
 
 import pyarrow
@@ -494,6 +495,21 @@ def test_a_hidden_line_counts_from_20_characters(line, found) -> None:
     )
 
     assert problems == (["task 2: a line of a hidden test or reference solution"] if found else [])
+
+
+def test_a_reference_that_makes_python_warn_is_split_all_the_same() -> None:
+    # A backslash escape that Python does not know, in a plain string, makes it warn. With
+    # warnings turned into errors (python -W error), parsing would fail and exclude the task.
+    reference = 'def add_numbers(a, b):\n    PATTERN = "\\d+"\n    return a + b\n'
+    sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], [])}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = split.split_records(sanitized, [PlusTask(2, reference, SCRIPT)])
+        lines = split.code_lines(reference, "add_numbers")
+
+    assert [record.task_id for record in result.hidden] == [2]
+    assert result.excluded == []
+    assert lines == ['PATTERN = "\\d+"', "return a + b"]  # the def line is still skipped
 
 
 def test_nothing_is_written_when_the_self_check_fails(folders, monkeypatch, capsys) -> None:

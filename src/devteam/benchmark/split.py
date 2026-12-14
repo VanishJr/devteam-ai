@@ -40,6 +40,7 @@ import shutil
 import stat
 import sys
 import unicodedata
+import warnings
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -165,12 +166,25 @@ def refuse_repeated_ids(path: Path, task_ids: Iterable[int]) -> None:
 # --- Signatures ---
 
 
+def parse(source: str) -> ast.Module:
+    """Parse `source` as `ast.parse` does, without the warnings Python gives for it.
+
+    A backslash escape that Python does not know, in a plain string of the code, makes
+    Python warn while parsing. Ignored, the warnings print nothing, and the result does
+    not depend on the warning filter: under `python -W error` they would be errors, and
+    the task would be excluded.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        return ast.parse(source)
+
+
 def called_names(asserts: Iterable[str]) -> set[str]:
     """Return the names of the functions that the asserts call directly, as `name(...)`."""
     names = set()
     for line in asserts:
         try:
-            tree = ast.parse(line)
+            tree = parse(line)
         except SyntaxError:
             raise NoSignature("an original assert does not parse") from None
         for node in ast.walk(tree):
@@ -182,7 +196,7 @@ def called_names(asserts: Iterable[str]) -> set[str]:
 def find_entry_point(reference: str, asserts: Sequence[str]) -> ast.FunctionDef:
     """Return the one top-level function of `reference` that the asserts call."""
     try:
-        module = ast.parse(reference)
+        module = parse(reference)
     except SyntaxError:
         raise NoSignature("the reference solution does not parse") from None
     functions = {node.name: node for node in module.body if isinstance(node, ast.FunctionDef)}
@@ -323,7 +337,7 @@ def code_lines(source: str, entry_point: str | None = None) -> list[str]:
     the signature, which is public (protocol, section 9). Its body still counts.
     """
     try:
-        tree = ast.parse(source)
+        tree = parse(source)
     except SyntaxError:
         skipped: set[int] = set()
     else:
