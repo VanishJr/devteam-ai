@@ -39,6 +39,7 @@ import secrets
 import shutil
 import stat
 import sys
+import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -51,10 +52,8 @@ from devteam.benchmark.fetch import (
     MBPP_SANITIZED,
     RawDataSettings,
     RawFile,
-    check_outside_git,
     sha256_hex,
 )
-from devteam.benchmark.fetch import FetchError as FolderError
 from devteam.config import REPO_ROOT, Settings
 from devteam.domain.models import FunctionSignature, PublicTask
 from devteam.scoring.hidden_store import EXCLUDED_FILE, HiddenDataSettings, HiddenRecord
@@ -397,19 +396,41 @@ def public_record_problems(
 # --- Writing ---
 
 
+def caseless(text: str) -> str:
+    """Return `text` so that spellings that differ only in case or Unicode form are equal."""
+    # The canonical caseless match of the Unicode standard: NFD(casefold(NFD(text))).
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", text).casefold())
+
+
+def path_key(path: Path) -> Path:
+    """Return `path`, resolved, in a form in which two spellings of one folder are equal.
+
+    macOS and Windows ignore case in names: "Out" and "out" are one folder. macOS also
+    ignores the Unicode form of a name: an accented letter written as one character or as
+    a letter and an accent. On Linux such names are different folders, so the checks that
+    use this key refuse more than they must there, never less. Aliases that `resolve` does
+    not see, such as the /System/Volumes/Data prefix of macOS, are not recognized.
+    """
+    return Path(caseless(str(path.resolve())))
+
+
 def check_output_folder(folder: Path, raw_dir: Path) -> None:
-    """Refuse an output folder in splits/, outside data/ in the repo, or around raw data."""
-    resolved = folder.resolve()
-    if resolved.is_relative_to(SPLITS_DIR.resolve()):
+    """Refuse an output folder in splits/, outside data/ in the repo, or around raw data.
+
+    Folders are compared with `path_key`, so another spelling of a folder does not get
+    past a check. Only "under data/" is compared exactly: on Linux, Data/ is another
+    folder, which git does not ignore.
+    """
+    key = path_key(folder)
+    if key.is_relative_to(path_key(SPLITS_DIR)):
         raise SplitError(f"{folder} is inside splits/, which this command never writes to")
-    try:
-        check_outside_git(folder)
-    except FolderError:
+    under_data = folder.resolve().is_relative_to(REPO_ROOT.resolve() / "data")
+    if key.is_relative_to(path_key(REPO_ROOT)) and not under_data:
         raise SplitError(
             f"{folder} is inside the repository but not under data/, so git could commit it. "
             "Set DEVTEAM_PUBLIC_DATA_DIR and DEVTEAM_HIDDEN_DATA_DIR to folders under data/."
-        ) from None
-    if raw_dir.resolve().is_relative_to(resolved):
+        )
+    if path_key(raw_dir).is_relative_to(key):
         raise SplitError(f"{folder} holds the raw data folder; choose another output folder")
 
 
@@ -417,8 +438,10 @@ def leftovers_of(folder: Path) -> list[Path]:
     """Return the `.<name>.split-*` folders that an earlier split left next to `folder`."""
     if not folder.parent.is_dir():
         return []
-    prefix = f".{folder.name}.split-"
-    return sorted(path for path in folder.parent.iterdir() if path.name.startswith(prefix))
+    prefix = caseless(f".{folder.name}.split-")  # as `path_key`: another spelling still counts
+    return sorted(
+        path for path in folder.parent.iterdir() if caseless(path.name).startswith(prefix)
+    )
 
 
 def check_split_folder(folder: Path, files: Mapping[str, str]) -> None:
@@ -535,8 +558,7 @@ def main(with_signatures: bool = True) -> int:
     try:
         for folder in (public_dir, hidden_dir):
             check_output_folder(folder, raw_dir)
-        # Compared ignoring case: on macOS and Windows, "Out" and "out" are the same folder.
-        public, hidden = (Path(str(path.resolve()).casefold()) for path in (public_dir, hidden_dir))
+        public, hidden = (path_key(path) for path in (public_dir, hidden_dir))
         if public.is_relative_to(hidden) or hidden.is_relative_to(public):
             raise SplitError("the public and the hidden folder must be separate folders")
         sanitized_file, plus_file = SOURCES
