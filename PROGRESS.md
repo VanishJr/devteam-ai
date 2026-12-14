@@ -19,6 +19,42 @@ goes into a new entry.
 
 ---
 
+## 2026-12-14: Public repository and protected `main`
+
+**Members:** Ivan Logutov made the repository public and set up the rules for `main`. Wai Yan Tun
+added the CODEOWNERS file (#64, in review).
+
+**Completed:**
+- The repository is public since 2026-12-14. Before the switch we checked the history of `main`
+  and of every pull request: no `.env`, nothing from `data/`, `var/` or `docs/course/`, and no
+  string that looks like a provider key. The course documents do not restrict the visibility of
+  the repository, and the project announcement expects a project we can show on GitHub.
+- Two GitHub rulesets protect `main` (implementation plan, section 7). The first asks for a pull
+  request with one approving review from a member with write access and offers "Rebase and merge"
+  only. The second requires the `checks` job of CI to pass and forbids force pushes to `main` and
+  its deletion.
+- Secret scanning and push protection are switched on for the repository.
+
+**Experiments and results:** none.
+
+**Design changes:**
+- Ivan, as repository owner, may merge a pull request without the approving review. He still
+  cannot push to `main` directly, and nobody can bypass the CI ruleset.
+- The rules that the entry of 2026-12-05 kept by agreement are now enforced by GitHub. A failing
+  check blocks the merge, so the open B-01 criterion is met.
+
+**Obstacles and fixes:**
+- GitHub offers branch protection, rulesets and CODEOWNERS review requests for a private
+  repository only on a paid plan (entry of 2026-12-05). Making the repository public removed that
+  limit without a cost.
+
+**Links:** pull requests #64 (CODEOWNERS) and #68 (this entry and the plan change). Issues #1
+(B-01) and #2 (B-02).
+
+**Next:**
+- Review and merge #64. From then on GitHub requests the reviewers of a guarded path from
+  CODEOWNERS.
+
 ## 2026-12-05: Implementation plan, module contracts and CI
 
 **Members:** Ivan Logutov wrote the implementation plan, the contracts between modules and the CI
