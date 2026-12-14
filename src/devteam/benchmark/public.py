@@ -36,7 +36,7 @@ def load_public_task(task_id: int) -> PublicTask:
             f"no public record for task {task_id} in {path.parent}. Run `uv run devteam data "
             "fetch` and `uv run devteam data split` first."
         ) from None
-    except UnicodeDecodeError:  # its message holds the bytes of the whole file
+    except UnicodeDecodeError:  # its repr holds the bytes of the whole file
         raise ValueError(f"{path.name} in {path.parent} is not UTF-8 text") from None
     try:
         task = PublicTask.model_validate_json(text)

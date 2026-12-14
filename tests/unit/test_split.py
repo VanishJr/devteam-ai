@@ -594,6 +594,12 @@ def test_old_records_that_cannot_be_removed_are_reported_after_a_complete_split(
     left = [name for name in entries(folders) if name.startswith(".")]
     assert len(left) == 1 and left[0].startswith(".public.split-old-")
 
+    assert cli.main(["data", "split"]) == 1  # the next split refuses until it is removed
+
+    error = capsys.readouterr().err
+    assert "folders that an earlier split left behind" in error
+    assert left[0] in error
+
 
 def test_an_interrupt_right_after_a_swap_leaves_both_folders_as_they_were(
     folders, monkeypatch
@@ -693,7 +699,7 @@ def test_leftovers_of_an_unfinished_split_are_refused(folders, capsys, hidden_is
     assert cli.main(["data", "split"]) == 1
 
     error = capsys.readouterr().err
-    assert "left by an earlier split that did not finish" in error
+    assert "folders that an earlier split left behind" in error
     assert all(name in error for name in leftovers)  # those of both folders, in one message
     assert snapshot(folders) == before
 
