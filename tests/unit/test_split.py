@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import sys
 from pathlib import Path
@@ -454,6 +455,7 @@ def test_a_new_split_leaves_no_record_of_an_earlier_one(folders, monkeypatch) ->
     assert cli.main(["data", "split"]) == 0
 
     assert sorted(path.name for path in (folders / "public").iterdir()) == ["2.json", "3.json"]
+    assert entries(folders) == ["hidden", "public", "raw"]  # no .split- folder stays behind
 
 
 @pytest.mark.parametrize(
@@ -481,6 +483,19 @@ def test_no_folder_is_replaced_if_either_holds_files_the_split_did_not_write(
     assert entries(folders) == ["hidden", "public", "raw"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need extra rights on Windows")
+def test_a_symlink_named_like_a_task_record_is_not_taken_over(folders, capsys) -> None:
+    write_earlier_split(folders)
+    (folders / "mine.txt").write_text("somebody else's file")
+    (folders / "public" / "5.json").symlink_to(folders / "mine.txt")
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert "files that the split did not write" in capsys.readouterr().err
+    assert (folders / "public" / "5.json").is_symlink()
+    assert (folders / "mine.txt").read_text() == "somebody else's file"
+
+
 def test_no_folder_is_replaced_if_writing_a_new_folder_fails(folders, monkeypatch, capsys) -> None:
     before = write_earlier_split(folders)
     write_text = Path.write_text
@@ -499,21 +514,89 @@ def test_no_folder_is_replaced_if_writing_a_new_folder_fails(folders, monkeypatc
     assert entries(folders) == ["hidden", "public", "raw"]
 
 
-def test_a_failed_swap_leaves_both_folders_as_they_were(folders, monkeypatch, capsys) -> None:
-    before = write_earlier_split(folders)  # the public folder is replaced first
+def rename_that_fails_to_move_the_new_hidden_folder_in(root):
     rename = Path.rename
 
-    def fail_to_move_the_new_hidden_folder_in(self, target):
+    def fake(self, target):
         moving_in = self.name.startswith(".hidden.split-new-")
-        if moving_in and Path(target).resolve() == (folders / "hidden").resolve():
+        if moving_in and Path(target).resolve() == (root / "hidden").resolve():
             raise OSError("made-up rename error")
         return rename(self, target)
 
-    monkeypatch.setattr(Path, "rename", fail_to_move_the_new_hidden_folder_in)
+    return fake
+
+
+def test_a_failed_swap_leaves_both_folders_as_they_were(folders, monkeypatch, capsys) -> None:
+    before = write_earlier_split(folders)  # the public folder is replaced first
+    monkeypatch.setattr(Path, "rename", rename_that_fails_to_move_the_new_hidden_folder_in(folders))
 
     assert cli.main(["data", "split"]) == 1
 
     assert "made-up rename error" in capsys.readouterr().err
+    assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
+    assert entries(folders) == ["hidden", "public", "raw"]
+
+
+def test_a_failed_cleanup_after_a_failed_swap_still_restores_both_folders(
+    folders, monkeypatch
+) -> None:
+    before = write_earlier_split(folders)
+    monkeypatch.setattr(Path, "rename", rename_that_fails_to_move_the_new_hidden_folder_in(folders))
+    rmtree = shutil.rmtree
+
+    def fail_to_remove_the_new_public_folder(path, *args, **kwargs):
+        if Path(path).name.startswith(".public.split-new-"):
+            raise OSError("made-up removal error")
+        return rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", fail_to_remove_the_new_public_folder)
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
+
+
+def test_old_records_that_cannot_be_removed_are_reported_after_a_complete_split(
+    folders, monkeypatch, capsys
+) -> None:
+    write_earlier_split(folders)
+    rmtree = shutil.rmtree
+
+    def keep_the_old_public_folder(path, *args, **kwargs):
+        if Path(path).name.startswith(".public.split-old-"):
+            return None  # as if removing it failed and the error was ignored
+        return rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", keep_the_old_public_folder)
+
+    assert cli.main(["data", "split"]) == 0
+
+    error = capsys.readouterr().err
+    assert "the split is complete, but the earlier records in" in error
+    assert ".public.split-old-" in error
+    assert entries(folders / "public") == ["2.json", "3.json"]
+    assert entries(folders / "hidden") == ["2.json", "3.json", "excluded.json"]
+    left = [name for name in entries(folders) if name.startswith(".")]
+    assert len(left) == 1 and left[0].startswith(".public.split-old-")
+
+
+def test_an_interrupt_right_after_a_swap_leaves_both_folders_as_they_were(
+    folders, monkeypatch
+) -> None:
+    before = write_earlier_split(folders)
+    rename = Path.rename
+
+    def interrupt_after_moving_the_new_public_folder_in(self, target):
+        moved = rename(self, target)
+        if self.name.startswith(".public.split-new-"):
+            raise KeyboardInterrupt
+        return moved
+
+    monkeypatch.setattr(Path, "rename", interrupt_after_moving_the_new_public_folder_in)
+
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["data", "split"])
+
     assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
     assert entries(folders) == ["hidden", "public", "raw"]
 
@@ -552,24 +635,52 @@ def test_a_symlinked_output_folder_is_replaced_where_it_points(folders) -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
 def test_a_replaced_folder_keeps_its_permissions(folders) -> None:
     write_earlier_split(folders)
-    (folders / "hidden").chmod(0o700)
+    (folders / "hidden").chmod(0o710)  # a mode that no usual umask gives a new folder
 
     assert cli.main(["data", "split"]) == 0
 
-    assert stat.S_IMODE((folders / "hidden").stat().st_mode) == 0o700
+    assert stat.S_IMODE((folders / "hidden").stat().st_mode) == 0o710
 
 
-def test_leftovers_of_an_interrupted_split_are_refused(folders, capsys) -> None:
-    before = write_earlier_split(folders)
-    leftover = folders / ".hidden.split-old-0123456789abcdef"
-    leftover.mkdir()
-    (leftover / "2.json").write_text('{"earlier": "only copy"}')
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_a_new_folder_is_private_while_it_is_written(folders, monkeypatch) -> None:
+    write_earlier_split(folders)
+    write_text = Path.write_text
+    modes = set()
+
+    def note_the_mode_of_the_new_hidden_folder(self, *args, **kwargs):
+        if self.parent.name.startswith(".hidden.split-new-"):
+            modes.add(stat.S_IMODE(self.parent.stat().st_mode))
+        return write_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", note_the_mode_of_the_new_hidden_folder)
+    previous_umask = os.umask(0o022)  # with it, a new folder is readable by everyone
+    try:
+        exit_code = cli.main(["data", "split"])
+    finally:
+        os.umask(previous_umask)
+
+    assert exit_code == 0
+    assert modes == {0o700}
+
+
+@pytest.mark.parametrize("hidden_is_there", [True, False], ids=["hidden there", "hidden gone"])
+def test_leftovers_of_an_unfinished_split_are_refused(folders, capsys, hidden_is_there) -> None:
+    write_earlier_split(folders)
+    if not hidden_is_there:  # killed between the renames: the leftover is the only copy
+        shutil.rmtree(folders / "hidden")
+    leftovers = [".public.split-new-0123456789abcdef", ".hidden.split-old-0123456789abcdef"]
+    for name in leftovers:
+        (folders / name).mkdir()
+        (folders / name / "2.json").write_text('{"earlier": "only copy"}')
+    before = snapshot(folders)
 
     assert cli.main(["data", "split"]) == 1
 
-    assert "interrupted split" in capsys.readouterr().err
-    assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
-    assert snapshot(leftover) == {"2.json": b'{"earlier": "only copy"}'}
+    error = capsys.readouterr().err
+    assert "left by an earlier split that did not finish" in error
+    assert all(name in error for name in leftovers)  # those of both folders, in one message
+    assert snapshot(folders) == before
 
 
 def test_folders_next_to_the_output_folders_are_left_alone(folders) -> None:
