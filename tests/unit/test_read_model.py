@@ -71,9 +71,7 @@ def test_engine_and_queries_match_the_contract() -> None:
     assert get_type_hints(queries.get_run) == {"run_id": str, "return": RunDetail}
 
 
-def test_real_engine_and_queries_are_not_implemented_yet() -> None:
-    with pytest.raises(NotImplementedError, match="B-10"):
-        engine.start_run(TaskSpec(specification="Add two numbers."))
+def test_real_queries_are_not_implemented_yet() -> None:
     with pytest.raises(NotImplementedError, match="B-11"):
         queries.list_runs()
     with pytest.raises(NotImplementedError, match="B-11"):
