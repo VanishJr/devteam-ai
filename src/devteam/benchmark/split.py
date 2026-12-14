@@ -25,18 +25,20 @@ How a task is split:
 4. `public_record_problems` checks every public record as it will be written. Only if
    there is no problem are both folders replaced, each as a whole, so no record of an
    earlier split stays behind. `write_folders` checks both folders and writes both new
-   versions before it replaces either, so a failure there leaves both as they were.
+   versions before it replaces either; if a replacement fails, the other one is undone,
+   so either both folders are replaced or neither is.
 
 Requirements (docs/requirements.md): D1, N4.
 """
 
 import ast
 import json
+import os
 import re
 import secrets
 import shutil
+import stat
 import sys
-import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -63,8 +65,8 @@ MARKER_PREFIX = "devteam-marker-"
 # A hidden line this long must not appear in public text (protocol, section 9).
 MIN_LEAK_CHARS = 20
 PUBLIC_KEYS = {"task_id", "text", "signature"}
-# The only file names the split writes into its folders.
-SPLIT_FILE = re.compile(rf"[1-9][0-9]*\.json|{re.escape(EXCLUDED_FILE)}")
+# The name of a task record that the split writes, `<task_id>.json`.
+TASK_FILE = re.compile(r"[1-9][0-9]*\.json")
 
 
 class SplitError(Exception):
@@ -409,18 +411,31 @@ def check_output_folder(folder: Path, raw_dir: Path) -> None:
         raise SplitError(f"{folder} holds the raw data folder; choose another output folder")
 
 
-def check_split_folder(folder: Path) -> None:
-    """Refuse a folder that holds anything but files the split writes.
+def check_split_folder(folder: Path, files: Mapping[str, str]) -> None:
+    """Refuse a folder that the split must not replace with `files`.
 
-    The split replaces its folders as a whole, so it must not take over a folder with
-    somebody else's files in it: only `<task_id>.json` and `excluded.json` may be there.
+    The split replaces its folders as a whole, so it refuses a folder that holds anything
+    but task records (`<task_id>.json`) and the other files it writes there
+    (`excluded.json` in the hidden folder), and a folder it cannot write to. It also
+    refuses to run while folders of an interrupted split lie next to it: they may hold
+    the only copy of the earlier records.
     """
+    prefix = f".{folder.name}.split-"
+    if folder.parent.is_dir():
+        leftovers = sorted(p.name for p in folder.parent.iterdir() if p.name.startswith(prefix))
+        if leftovers:
+            raise SplitError(
+                f"{folder.parent} holds folders of an interrupted split: {leftovers[:3]}. "
+                "Check them, keep what you need, remove them, and run the split again."
+            )
     if not folder.exists():
         return
+    if not os.access(folder, os.W_OK):
+        raise SplitError(f"{folder} cannot be written to, so the split does not replace it")
     foreign = sorted(
         path.name
         for path in folder.iterdir()
-        if not (path.is_file() and SPLIT_FILE.fullmatch(path.name))
+        if not (path.is_file() and (TASK_FILE.fullmatch(path.name) or path.name in files))
     )
     if foreign:
         raise SplitError(f"{folder} holds files that the split did not write: {foreign[:3]}")
@@ -429,36 +444,55 @@ def check_split_folder(folder: Path) -> None:
 def write_folders(contents: Mapping[Path, Mapping[str, str]]) -> None:
     """Make each folder hold exactly its files (name to text), replacing what was there.
 
-    1. Every folder is checked (`check_split_folder`), and every new version is written
-       into a work folder of its own next to it, `.<name>.split-<random>/new`. If anything
-       fails here, no folder has been replaced.
-    2. Then, one folder after the other, the folder moves into its work folder as `old`
-       and `new` takes its place.
+    A folder given as a symbolic link is replaced where the link points; the link stays.
 
-    The work folders are removed at the end, whatever happened. If a swap stopped halfway,
-    the old folder is moved back first. Step 2 only renames folders inside one parent
-    folder; if it fails for the second folder, the first one has already been replaced.
+    1. Every folder is checked (`check_split_folder`), and its new version is written into
+       a folder next to it, `.<name>.split-new-<random>`, with the permissions of the
+       folder it replaces. Nothing has been replaced yet.
+    2. One folder after the other: the folder is renamed to `.<name>.split-old-<random>`
+       and its new version takes its name. Both renames stay inside one parent folder.
+    3. The old versions are removed.
+
+    If anything fails, the folders already replaced are swapped back, so either every
+    folder is replaced or none is. Only if swapping back fails as well do `.split-` folders
+    stay behind, and the next split refuses to run until someone has looked at them.
     """
-    for folder in contents:
-        check_split_folder(folder)
-    work_folders: dict[Path, Path] = {}
+    contents = {folder.resolve(): files for folder, files in contents.items()}
+    for folder, files in contents.items():
+        check_split_folder(folder, files)
+    new_and_old: dict[Path, tuple[Path, Path]] = {}
+    replaced: list[Path] = []
     try:
         for folder, files in contents.items():
             folder.parent.mkdir(parents=True, exist_ok=True)
-            work = Path(tempfile.mkdtemp(dir=folder.parent, prefix=f".{folder.name}.split-"))
-            work_folders[folder] = work
-            (work / "new").mkdir()
+            random = secrets.token_hex(8)
+            new = folder.with_name(f".{folder.name}.split-new-{random}")
+            old = folder.with_name(f".{folder.name}.split-old-{random}")
+            new_and_old[folder] = (new, old)
+            new.mkdir()
             for name, text in files.items():
-                (work / "new" / name).write_text(text, encoding="utf-8")
-        for folder, work in work_folders.items():
+                (new / name).write_text(text, encoding="utf-8")
             if folder.exists():
-                folder.rename(work / "old")
-            (work / "new").rename(folder)
+                new.chmod(stat.S_IMODE(folder.stat().st_mode))
+        for folder, (new, old) in new_and_old.items():
+            if folder.exists():
+                folder.rename(old)
+            new.rename(folder)
+            replaced.append(folder)
+    except BaseException:
+        for folder in reversed(replaced):
+            folder.rename(new_and_old[folder][0])  # swap back: the new version moves out again
+        raise
+    else:
+        for _, old in new_and_old.values():
+            if old.exists():
+                shutil.rmtree(old)
     finally:
-        for folder, work in work_folders.items():
-            if (work / "old").exists() and not folder.exists():
-                (work / "old").rename(folder)  # the swap stopped halfway: put the old one back
-            shutil.rmtree(work)
+        for folder, (new, old) in new_and_old.items():
+            if old.exists() and not folder.exists():
+                old.rename(folder)  # put the old version back
+            if new.exists():
+                shutil.rmtree(new)
 
 
 def read_raw_file(raw_dir: Path, file: RawFile) -> Path:

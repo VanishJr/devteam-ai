@@ -6,7 +6,10 @@ read it (AGENTS.md rule 1). The code strings are only parsed with `ast`, never r
 
 import hashlib
 import json
+import os
 import re
+import stat
+import sys
 from pathlib import Path
 
 import pyarrow
@@ -436,7 +439,13 @@ def test_a_new_split_leaves_no_record_of_an_earlier_one(folders, monkeypatch) ->
 
 @pytest.mark.parametrize(
     "foreign",
-    ["public/notes.txt", "hidden/.DS_Store", "public/train.json", "hidden/drafts/2.json"],
+    [
+        "public/notes.txt",
+        "hidden/.DS_Store",
+        "public/train.json",
+        "public/excluded.json",  # the split writes excluded.json only into the hidden folder
+        "hidden/5.json/notes.txt",  # a folder named like a task record
+    ],
 )
 def test_no_folder_is_replaced_if_either_holds_files_the_split_did_not_write(
     folders, capsys, foreign
@@ -471,12 +480,13 @@ def test_no_folder_is_replaced_if_writing_a_new_folder_fails(folders, monkeypatc
     assert entries(folders) == ["hidden", "public", "raw"]
 
 
-def test_a_failed_swap_puts_the_old_folder_back(folders, monkeypatch, capsys) -> None:
-    before = write_earlier_split(folders)
+def test_a_failed_swap_leaves_both_folders_as_they_were(folders, monkeypatch, capsys) -> None:
+    before = write_earlier_split(folders)  # the public folder is replaced first
     rename = Path.rename
 
     def fail_to_move_the_new_hidden_folder_in(self, target):
-        if self.name == "new" and Path(target) == folders / "hidden":
+        moving_in = self.name.startswith(".hidden.split-new-")
+        if moving_in and Path(target).resolve() == (folders / "hidden").resolve():
             raise OSError("made-up rename error")
         return rename(self, target)
 
@@ -485,8 +495,62 @@ def test_a_failed_swap_puts_the_old_folder_back(folders, monkeypatch, capsys) ->
     assert cli.main(["data", "split"]) == 1
 
     assert "made-up rename error" in capsys.readouterr().err
-    assert snapshot(folders / "hidden") == before["hidden"]
+    assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
     assert entries(folders) == ["hidden", "public", "raw"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or getattr(os, "geteuid", lambda: -1)() == 0,
+    reason="needs POSIX permissions that apply to the user running the tests",
+)
+def test_a_folder_that_cannot_be_written_to_is_refused(folders, capsys) -> None:
+    before = write_earlier_split(folders)
+    (folders / "hidden").chmod(0o555)
+    try:
+        exit_code = cli.main(["data", "split"])
+    finally:
+        (folders / "hidden").chmod(0o755)
+
+    assert exit_code == 1
+    assert "cannot be written to" in capsys.readouterr().err
+    assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
+    assert entries(folders) == ["hidden", "public", "raw"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need extra rights on Windows")
+def test_a_symlinked_output_folder_is_replaced_where_it_points(folders) -> None:
+    (folders / "elsewhere").mkdir()
+    (folders / "elsewhere" / "77.json").write_text("{}")
+    (folders / "public").symlink_to(folders / "elsewhere", target_is_directory=True)
+
+    assert cli.main(["data", "split"]) == 0
+
+    assert (folders / "public").is_symlink()
+    assert entries(folders / "elsewhere") == ["2.json", "3.json"]
+    assert entries(folders) == ["elsewhere", "hidden", "public", "raw"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_a_replaced_folder_keeps_its_permissions(folders) -> None:
+    write_earlier_split(folders)
+    (folders / "hidden").chmod(0o700)
+
+    assert cli.main(["data", "split"]) == 0
+
+    assert stat.S_IMODE((folders / "hidden").stat().st_mode) == 0o700
+
+
+def test_leftovers_of_an_interrupted_split_are_refused(folders, capsys) -> None:
+    before = write_earlier_split(folders)
+    leftover = folders / ".hidden.split-old-0123456789abcdef"
+    leftover.mkdir()
+    (leftover / "2.json").write_text('{"earlier": "only copy"}')
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert "interrupted split" in capsys.readouterr().err
+    assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
+    assert snapshot(leftover) == {"2.json": b'{"earlier": "only copy"}'}
 
 
 def test_folders_next_to_the_output_folders_are_left_alone(folders) -> None:
