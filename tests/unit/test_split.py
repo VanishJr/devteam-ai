@@ -510,6 +510,57 @@ def test_raw_files_that_do_not_match_their_checksum_are_refused(folders, capsys)
     assert "Run `uv run devteam data fetch` first." in capsys.readouterr().err
 
 
+# --- Errors and exclusions hold no task content ---
+
+HIDDEN_TEXT = "made-up hidden text"
+
+
+def write_sanitized_that_is_not_utf8(path) -> None:
+    path.write_bytes(json.dumps([{"task_id": 2, "prompt": HIDDEN_TEXT}]).encode() + b"\xff")
+
+
+def write_sanitized_with_a_text_task_id(path) -> None:
+    row = {"task_id": HIDDEN_TEXT, "prompt": "Add.", "test_list": [], "test_imports": []}
+    path.write_text(json.dumps([row]))
+
+
+def write_plus_with_a_text_task_id(path) -> None:
+    row = {"task_id": HIDDEN_TEXT, "code": ADD, "test": SCRIPT}
+    pyarrow.parquet.write_table(pyarrow.Table.from_pylist([row]), path)
+
+
+@pytest.mark.parametrize(
+    ("read", "write"),
+    [
+        (split.read_sanitized, write_sanitized_that_is_not_utf8),
+        (split.read_sanitized, write_sanitized_with_a_text_task_id),
+        (split.read_plus, write_plus_with_a_text_task_id),
+    ],
+    ids=["sanitized not UTF-8", "sanitized task_id", "MBPP+ task_id"],
+)
+def test_a_raw_file_in_the_wrong_format_is_refused_without_its_content(
+    tmp_path, read, write
+) -> None:
+    path = tmp_path / "raw-file"
+    write(path)
+
+    with pytest.raises(split.SplitError) as caught:
+        read(path)
+
+    assert "does not have the expected format" in str(caught.value)
+    assert HIDDEN_TEXT not in str(caught.value)
+
+
+def test_a_task_with_an_invalid_hidden_record_is_excluded() -> None:
+    imports = [42]  # not a line of text, so the hidden record is not valid
+    sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], imports)}
+
+    result = split.split_records(sanitized, [PlusTask(2, ADD, SCRIPT)])
+
+    assert result.public == [] and result.hidden == []
+    assert result.excluded == [split.Excluded(2, "the hidden record is not valid")]
+
+
 # --- Criterion: the split can write public records without signatures ---
 
 
