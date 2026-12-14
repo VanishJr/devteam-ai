@@ -338,6 +338,33 @@ def signature_lines(module: ast.Module, entry_point: str) -> set[int]:
     return set(range(function.lineno, body_start))
 
 
+def docstring_lines(tree: ast.Module) -> set[int]:
+    """Return the numbers of the lines that hold nothing but a docstring.
+
+    A docstring is the string that opens a module, class or function; a string at the
+    start of an `if` or `for` block is code. Its lines count unless they also hold other
+    code: the def line of `def f(x): "Doc."`, or a statement after it on its last line.
+    """
+    lines: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        first = node.body[0] if node.body else None
+        if not (
+            isinstance(first, ast.Expr)
+            and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)
+        ):
+            continue
+        start, end = first.lineno, first.end_lineno or first.lineno
+        if start == getattr(node, "lineno", None):  # on the def or class line
+            start += 1
+        if len(node.body) > 1 and node.body[1].lineno == end:  # code follows on its last line
+            end -= 1
+        lines.update(range(start, end + 1))
+    return lines
+
+
 def code_lines(source: str, entry_point: str | None = None) -> list[str]:
     """Return the stripped lines of `source` that are code, not comments or docstrings.
 
@@ -350,12 +377,7 @@ def code_lines(source: str, entry_point: str | None = None) -> list[str]:
         skipped: set[int] = set()
     else:
         skipped = signature_lines(tree, entry_point) if entry_point else set()
-        for node in ast.walk(tree):
-            body = getattr(node, "body", None)
-            if isinstance(body, list) and body and isinstance(body[0], ast.Expr):
-                value = body[0].value
-                if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                    skipped.update(range(body[0].lineno, body[0].end_lineno + 1))
+        skipped.update(docstring_lines(tree))
     lines = []
     # Split only where Python ends a line, so the numbers match those of `ast`:
     # str.splitlines() also splits at characters such as \x0c or \u2028 inside a string.

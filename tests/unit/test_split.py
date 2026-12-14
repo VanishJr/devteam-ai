@@ -497,6 +497,55 @@ def test_a_hidden_line_counts_from_20_characters(line, found) -> None:
     assert problems == (["task 2: a line of a hidden test or reference solution"] if found else [])
 
 
+@pytest.mark.parametrize(
+    ("reference", "hidden_line"),
+    [
+        (
+            "def add_numbers(a, b):\n"
+            "    if a:\n"
+            '        "LOOKUP_TABLE_OF_ANSWERS = {1: 2}"\n'
+            "    return a + b\n",
+            '"LOOKUP_TABLE_OF_ANSWERS = {1: 2}"',
+        ),
+        (
+            "def add_numbers(a, b):\n"
+            '    "Add."; LOOKUP_TABLE_OF_ANSWERS = {1: 2}\n'
+            "    return a + b\n",
+            '"Add."; LOOKUP_TABLE_OF_ANSWERS = {1: 2}',
+        ),
+    ],
+    ids=["string at the start of an if block", "code on the line of a docstring"],
+)
+def test_only_lines_that_hold_nothing_but_a_docstring_are_left_out(reference, hidden_line) -> None:
+    sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], [])}
+    result = split.split_records(sanitized, [PlusTask(2, reference, SCRIPT)])
+
+    problems = split.public_record_problems(
+        {2: public_json(f"Add, using {hidden_line} here.")}, result.hidden
+    )
+
+    assert problems == ["task 2: a line of a hidden test or reference solution"]
+
+
+def test_the_lines_of_a_docstring_are_not_hidden_code() -> None:
+    reference = (
+        "def add_numbers(a, b):\n"
+        '    """Add two numbers.\n'
+        "\n"
+        "    Give back their total as a number.\n"
+        '    """\n'
+        "    return a + b\n"
+    )
+    sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], [])}
+    result = split.split_records(sanitized, [PlusTask(2, reference, SCRIPT)])
+
+    problems = split.public_record_problems(
+        {2: public_json("Add. Give back their total as a number.")}, result.hidden
+    )
+
+    assert problems == []
+
+
 def test_a_reference_that_makes_python_warn_is_split_all_the_same() -> None:
     # A backslash escape that Python does not know, in a plain string, makes it warn. With
     # warnings turned into errors (python -W error), parsing would fail and exclude the task.
