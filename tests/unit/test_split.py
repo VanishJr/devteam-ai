@@ -704,6 +704,19 @@ def test_leftovers_of_an_unfinished_split_are_refused(folders, capsys, hidden_is
     assert snapshot(folders) == before
 
 
+def test_leftovers_are_found_whatever_the_case_of_their_name(folders, capsys) -> None:
+    write_earlier_split(folders)
+    leftover = ".HIDDEN.split-old-0123456789abcdef"  # left by a split run with .../HIDDEN
+    (folders / leftover).mkdir()
+    (folders / leftover / "2.json").write_text('{"earlier": "only copy"}')
+    before = snapshot(folders)
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert leftover in capsys.readouterr().err
+    assert snapshot(folders) == before
+
+
 def test_folders_next_to_the_output_folders_are_left_alone(folders) -> None:
     neighbours = ["hidden.old", "public.new", "public.old"]
     for name in neighbours:
@@ -856,9 +869,39 @@ def test_an_output_folder_in_the_repository_outside_data_is_refused(
 
 
 @pytest.mark.parametrize(
+    ("folder", "message"),
+    [
+        ("REPO/SPLITS/records", "inside splits/"),
+        ("REPO/hidden-records", "not under data/"),
+        ("repo/Data/hidden", "not under data/"),
+    ],
+    ids=["splits in capitals", "repository in capitals", "Data is not data/"],
+)
+def test_an_output_folder_in_the_repository_is_found_whatever_its_case(
+    folders, monkeypatch, capsys, folder, message
+) -> None:
+    repo = folders / "repo"  # a made-up repository, so that nothing reaches the real one
+    for name in ("splits", "data"):
+        (repo / name).mkdir(parents=True)
+    monkeypatch.setattr(split, "REPO_ROOT", repo)
+    monkeypatch.setattr(split, "SPLITS_DIR", repo / "splits")
+    monkeypatch.setenv("DEVTEAM_HIDDEN_DATA_DIR", str(folders / folder))
+    before = snapshot(folders)
+
+    assert cli.main(["data", "split"]) == 1
+
+    assert message in capsys.readouterr().err
+    assert snapshot(folders) == before
+
+
+@pytest.mark.parametrize(
     ("variable", "folder"),
-    [("DEVTEAM_PUBLIC_DATA_DIR", "raw"), ("DEVTEAM_HIDDEN_DATA_DIR", ".")],
-    ids=["public is the raw folder", "hidden holds the raw folder"],
+    [
+        ("DEVTEAM_PUBLIC_DATA_DIR", "raw"),
+        ("DEVTEAM_HIDDEN_DATA_DIR", "."),
+        ("DEVTEAM_PUBLIC_DATA_DIR", "RAW"),
+    ],
+    ids=["public is the raw folder", "hidden holds the raw folder", "raw in capitals"],
 )
 def test_an_output_folder_that_is_or_holds_the_raw_folder_is_refused(
     folders, monkeypatch, capsys, variable, folder
@@ -883,10 +926,10 @@ def test_the_public_and_the_hidden_folder_must_differ(folders, monkeypatch, caps
 
 @pytest.mark.parametrize(
     ("public_folder", "hidden_folder"),
-    [("Out", "out"), ("Data", "data/hidden")],
-    ids=["same folder", "hidden inside public"],
+    [("Out", "out"), ("Data", "data/hidden"), ("caf\u00e9", "cafe\u0301")],
+    ids=["same folder", "hidden inside public", "Unicode forms"],
 )
-def test_folders_that_differ_only_in_case_are_refused(
+def test_two_spellings_of_the_same_folder_are_refused(
     folders, monkeypatch, capsys, public_folder, hidden_folder
 ) -> None:
     monkeypatch.setenv("DEVTEAM_PUBLIC_DATA_DIR", str(folders / public_folder))
