@@ -1,17 +1,24 @@
 """B-06: the parts of the Docker sandbox that need no Docker.
 
 The command line must carry every limit, and the report must give each test exactly one
-result, whatever way the execution ended. Nothing here runs code or starts a container.
+result, whatever way the execution ended. Nothing here runs code or starts a container:
+where `execute` itself is tested, Docker's answers are scripted (`ScriptedDocker`).
 """
 
+import ast
 import inspect
+import io
+import subprocess
 
 import pytest
 
-from devteam.domain.models import TestCase
+from devteam.domain.models import MAX_MESSAGE_CHARS, ExecutionReport, TestCase
+from devteam.sandbox import docker_runner
 from devteam.sandbox.base import Sandbox, SandboxLimits
 from devteam.sandbox.docker_runner import (
+    IMAGE_DIR,
     DockerSandbox,
+    SandboxUnavailable,
     build_report,
     docker_run_command,
     parse_events,
@@ -47,6 +54,57 @@ def report_for(events: list[dict], end_reason: str, exit_code: int | None = 0):
 
 def outcomes(report) -> list[str]:
     return [result.outcome for result in report.results]
+
+
+class FinishedProcess:
+    """Stands in for the `docker run` client after a run that loaded the code and ended."""
+
+    def __init__(self) -> None:
+        self.stdin = io.BytesIO()
+        self.stdout = io.BytesIO(b'{"event": "loaded"}\n{"event": "done"}\n')
+        self.stderr = io.BytesIO()
+        self.killed = False
+
+    def wait(self, timeout: float | None = None) -> int:
+        return 0
+
+    def kill(self) -> None:
+        self.killed = True
+
+
+class ScriptedDocker(DockerSandbox):
+    """A DockerSandbox that starts nothing: Docker's answers are scripted, its calls kept.
+
+    Each keyword names a docker subcommand (`image`, `inspect`, `rm`, `ps`) and gives its
+    exit code, stdout and stderr, or an exception to raise. By default the container ran,
+    ended and is removed.
+    """
+
+    def __init__(self, **answers: tuple[int, str, str] | BaseException) -> None:
+        super().__init__()
+        self.answers = {
+            "image": (0, "sha256:abc\n", ""),
+            "inspect": (0, '{"ExitCode": 0, "OOMKilled": false}', ""),
+            "rm": (0, "", ""),
+            "ps": (0, "", ""),
+        } | answers
+        self.process = FinishedProcess()
+        self.calls: list[tuple[str, ...]] = []
+
+    def _start(self, command: list[str]) -> FinishedProcess:
+        self.calls.append(tuple(command[1:3]))  # ("run", "--name=...")
+        return self.process
+
+    def _docker(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        self.calls.append(arguments)
+        answer = self.answers[arguments[0]]
+        if isinstance(answer, BaseException):
+            raise answer
+        return subprocess.CompletedProcess(arguments, *answer)
+
+    def container_name(self) -> str:
+        """The name of the container that `execute` asked Docker to run."""
+        return next(call[1] for call in self.calls if call[0] == "run").removeprefix("--name=")
 
 
 def test_docker_sandbox_has_the_signature_of_the_protocol() -> None:
@@ -184,3 +242,128 @@ def test_with_no_tests_an_execution_only_loads_the_code() -> None:
 
     assert report.results == []
     assert report.load_error is None
+
+
+def test_the_runner_message_limit_equals_the_report_limit() -> None:
+    # The runner cannot import the constant, so its value is read from the source text.
+    tree = ast.parse((IMAGE_DIR / "runner.py").read_text(encoding="utf-8"))
+    values = [
+        node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and [getattr(target, "id", None) for target in node.targets] == ["MAX_MESSAGE_CHARS"]
+        and isinstance(node.value, ast.Constant)
+    ]
+
+    assert values == [MAX_MESSAGE_CHARS]
+
+
+def test_lone_surrogates_in_a_result_from_the_container_do_not_stop_the_report_being_saved():
+    stream = (
+        b'{"event": "loaded"}\n'
+        b'{"event": "result", "test_id": "t1", "outcome": "error",'
+        b' "message": "ValueError: \\ud800", "stdout": "\\udcff\\n",'
+        b' "truncated": false, "duration_s": 0.01}\n'
+        b'{"event": "done"}\n'
+    )
+
+    report = report_for(parse_events(stream), "completed")
+
+    assert ExecutionReport.model_validate_json(report.model_dump_json()) == report
+    assert (report.results[0].message, report.results[0].stdout) == ("ValueError: ?", "?\n")
+
+
+def test_a_lone_surrogate_in_a_load_error_does_not_stop_the_report_being_saved() -> None:
+    stream = b'{"event": "load_error", "message": "SyntaxError: \\udcff"}\n{"event": "done"}\n'
+
+    report = report_for(parse_events(stream), "completed")
+
+    assert ExecutionReport.model_validate_json(report.model_dump_json()) == report
+    assert report.load_error == "SyntaxError: ?"
+
+
+def test_two_tests_with_the_same_test_id_are_rejected_before_docker_is_called() -> None:
+    docker = ScriptedDocker()
+    tests = [TestCase(test_id="t", source="pass"), TestCase(test_id="t", source="assert False")]
+
+    with pytest.raises(ValueError, match="'t'"):
+        docker.execute("", tests, SandboxLimits())
+
+    assert docker.calls == []
+
+
+@pytest.mark.parametrize("error", [RuntimeError("can't start new thread"), KeyboardInterrupt()])
+def test_the_container_is_removed_when_the_execution_breaks_off_after_docker_run(
+    monkeypatch, error
+) -> None:
+    def fail(thread) -> None:
+        raise error
+
+    monkeypatch.setattr(docker_runner._StreamReader, "start", fail)
+    docker = ScriptedDocker()
+
+    with pytest.raises(type(error)):
+        docker.execute("", TESTS, SandboxLimits())
+
+    assert docker.process.killed
+    assert ("rm", "--force", docker.container_name()) in docker.calls
+
+
+REMOVAL_FAILS = {
+    "rm": (1, "", "Error response from daemon: could not remove"),
+    "ps": (0, "0123456789ab\n", ""),  # the container is still listed
+}
+
+
+def test_a_failed_removal_raises_instead_of_returning_a_report() -> None:
+    docker = ScriptedDocker(**REMOVAL_FAILS)
+
+    with pytest.raises(SandboxUnavailable, match="docker rm --force devteam-sandbox-"):
+        docker.execute("", TESTS, SandboxLimits())
+
+
+def test_a_failed_removal_after_an_error_is_noted_without_replacing_the_error(monkeypatch):
+    def fail(thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(docker_runner._StreamReader, "start", fail)
+    docker = ScriptedDocker(**REMOVAL_FAILS)
+
+    with pytest.raises(RuntimeError, match="can't start new thread") as raised:
+        docker.execute("", TESTS, SandboxLimits())
+
+    assert raised.type is RuntimeError  # not SandboxUnavailable, which is a RuntimeError too
+    assert any(docker.container_name() in note for note in raised.value.__notes__)
+
+
+def test_ctrl_c_during_the_removal_is_raised_with_a_note_naming_the_container() -> None:
+    docker = ScriptedDocker(rm=KeyboardInterrupt())
+
+    with pytest.raises(KeyboardInterrupt) as raised:
+        docker.execute("", TESTS, SandboxLimits())
+
+    assert any(docker.container_name() in note for note in raised.value.__notes__)
+
+
+# `docker rm --force` succeeds for a missing container in current Docker, fails in some older.
+@pytest.mark.parametrize(
+    "rm", [(0, "", ""), (1, "", "Error response from daemon: No such container")]
+)
+def test_a_container_that_docker_never_created_is_not_reported_as_left(rm) -> None:
+    docker = ScriptedDocker(inspect=(1, "", "Error: No such object"), rm=rm)
+
+    with pytest.raises(SandboxUnavailable, match="could not start") as raised:
+        docker.execute("", TESTS, SandboxLimits())
+
+    assert "removed" not in str(raised.value)
+    assert not getattr(raised.value, "__notes__", [])
+
+
+def test_when_docker_stops_answering_the_start_error_carries_the_removal_warning() -> None:
+    gone = (1, "", "Cannot connect to the Docker daemon")
+    docker = ScriptedDocker(inspect=gone, rm=gone, ps=gone)
+
+    with pytest.raises(SandboxUnavailable, match="could not start") as raised:
+        docker.execute("", TESTS, SandboxLimits())
+
+    assert any("may not have been removed" in note for note in raised.value.__notes__)
