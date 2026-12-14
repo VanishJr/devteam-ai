@@ -52,7 +52,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-02 · Repository housekeeping · P1
 
-**Owner:** Wai Yan · **Issue:** #2 · **PR:** #49, #64 · **Closed:** – · **Done by:** Wai Yan (CODEOWNERS), Ivan (license, issues, labels and milestones)
+**Owner:** Wai Yan · **Issue:** #2 · **PR:** #49, #64 · **Closed:** 2026-12-14 · **Done by:** Wai Yan (CODEOWNERS), Ivan (license, issues, labels and milestones)
 
 **Why:** the instructor expects visible, continuous development by all three members.
 
@@ -72,7 +72,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-03 · Typed settings · P0
 
-**Owner:** Ivan · **Issue:** #3 · **PR:** #50 · **Closed:** – · **Done by:** Ivan (settings, drift test for `.env.example`)
+**Owner:** Ivan · **Issue:** #3 · **PR:** #50 · **Closed:** 2026-12-05 · **Done by:** Ivan (settings, drift test for `.env.example`)
 
 **Why:** one place for models, budgets, limits and paths. Almost every other item reads them.
 
@@ -219,7 +219,7 @@ held-out.
 
 ### B-10 · Domain types, events and the engine with variant configurations · P0
 
-**Owner:** Ivan · **Issue:** #10 · **PR:** #52, #57, #61, #69 · **Closed:** – · **Done by:** Ivan (state machine and variant configurations, handoff types and task view, event types, engine and scoring check)
+**Owner:** Ivan · **Issue:** #10 · **PR:** #52, #57, #61, #69 · **Closed:** 2026-12-14 · **Done by:** Ivan (state machine and variant configurations, handoff types and task view, event types, engine and scoring check)
 
 **Why:** every later item builds on these types, and events cannot be changed once written.
 
@@ -246,7 +246,7 @@ held-out.
 
 ### B-11 · Event log and artifact store · P0
 
-**Owner:** Ivan · **Issue:** #11 · **PR:** #51 · **Closed:** – · **Done by:** Ivan (schema and migration, event log, artifact store)
+**Owner:** Ivan · **Issue:** #11 · **PR:** #51 · **Closed:** 2026-12-05 · **Done by:** Ivan (schema and migration, event log, artifact store)
 
 **Why:** an unchangeable record is a core requirement and everything else writes to it.
 
@@ -262,7 +262,7 @@ held-out.
 
 ### B-12 · LLM gateway and scripted LLM · P0
 
-**Owner:** Ivan · **Issue:** #12 · **PR:** #53 · **Closed:** – · **Done by:** Ivan (scripted LLM and session format, gateway with retries, provider SDK contract)
+**Owner:** Ivan · **Issue:** #12 · **PR:** #53 · **Closed:** 2026-12-05 · **Done by:** Ivan (scripted LLM and session format, gateway with retries, provider SDK contract)
 
 **Why:** every model call must go through one point that can count and log.
 
@@ -278,7 +278,7 @@ held-out.
 
 ### B-13 · Claude adapter · P0
 
-**Owner:** Ivan · **Issue:** #13 · **PR:** #56 · **Closed:** – · **Done by:** Ivan (Claude adapter, input-token count for the budget, call parameters for the call log)
+**Owner:** Ivan · **Issue:** #13 · **PR:** #56 · **Closed:** 2026-12-10 · **Done by:** Ivan (Claude adapter, input-token count for the budget, call parameters for the call log)
 
 **Why:** official runs use Claude.
 
@@ -299,7 +299,7 @@ held-out.
 
 ### B-14 · Budget ledger · P0
 
-**Owner:** Ivan · **Issue:** #14 · **PR:** #62 · **Closed:** – · **Done by:** Ivan (budget rules and ledger, budget and ledger steps of the gateway, counting in the scripted LLM)
+**Owner:** Ivan · **Issue:** #14 · **PR:** #62 · **Closed:** 2026-12-14 · **Done by:** Ivan (budget rules and ledger, budget and ledger steps of the gateway, counting in the scripted LLM)
 
 **Why:** equal budgets are the basis of the comparison.
 
@@ -322,7 +322,7 @@ held-out.
 
 ### B-15 · LLM call log · P0
 
-**Owner:** Ivan · **Issue:** #15 · **PR:** #58 · **Closed:** – · **Done by:** Ivan (call log table, call log, reuse and logging in the gateway)
+**Owner:** Ivan · **Issue:** #15 · **PR:** #58 · **Closed:** 2026-12-11 · **Done by:** Ivan (call log table, call log, reuse and logging in the gateway)
 
 **Why:** provenance, resuming without paying twice, and input for the leak audit.
 
