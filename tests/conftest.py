@@ -1,15 +1,19 @@
 """Fixtures shared by all tests.
 
-Holds the fake read model. It lives here, not in a helper module, because pytest runs
-with `--import-mode=importlib`, which does not let tests import other files in `tests/`.
-Fixtures in this file are available to every test without an import.
+Holds the fake read model and the fixture `run_process`. They live here, not in a helper
+module, because pytest runs with `--import-mode=importlib`, which does not let tests
+import other files in `tests/`. Fixtures in this file are available to every test without
+an import.
 """
 
+import sys
 from datetime import UTC, datetime
 
 import pytest
 
 from devteam.domain.models import TaskSpec
+from devteam.orchestrator import engine as engine_module
+from devteam.orchestrator.scoring_guard import scoring_modules_in
 from devteam.storage.queries import RunDetail, RunSummary
 
 # Fixed start time, so that pages rendered from the fake look the same on every run.
@@ -78,3 +82,17 @@ class FakeReadModel:
 def fake_read_model() -> FakeReadModel:
     """Give the test an empty fake read model."""
     return FakeReadModel()
+
+
+@pytest.fixture
+def run_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make this test process look like a run process, with no engine installed.
+
+    Tests of the scoring side may import scoring modules into the same pytest process, and
+    the engine would rightly refuse to start a run next to them. They are hidden from
+    `sys.modules` for the length of one test and put back afterwards. A test file that
+    starts runs uses it with `pytestmark = pytest.mark.usefixtures("run_process")`.
+    """
+    for name in scoring_modules_in(list(sys.modules)):
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(engine_module, "_installed", None)
