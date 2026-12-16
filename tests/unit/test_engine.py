@@ -49,13 +49,16 @@ from devteam.orchestrator.engine import (
     start_run,
 )
 from devteam.orchestrator.roles import MalformedOutputError, ModelCall
-from devteam.orchestrator.scoring_guard import ScoringModuleLoadedError, scoring_modules_in
+from devteam.orchestrator.scoring_guard import ScoringModuleLoadedError
 from devteam.orchestrator.state_machine import ForbiddenTransition, State, Trigger, next_state
 from devteam.sandbox.base import SandboxLimits
 from devteam.sandbox.fake import FakeSandbox, SandboxCall
 from devteam.storage.artifacts import ArtifactStore
 from devteam.storage.db import connect
 from devteam.storage.event_log import EventLog
+
+# Every test here runs as a run process with no engine installed (tests/conftest.py).
+pytestmark = pytest.mark.usefixtures("run_process")
 
 CODE = "def add(a, b):\n    return a + b\n"
 HELD_BACK_CHECK = "assert add(-1, 1) == 0"
@@ -169,19 +172,6 @@ def artifact(database: Path, artifact_hash: str) -> tuple[str, list[str]]:
 def types_of(events: list[RunEvent]) -> list[str]:
     """The event types, in order."""
     return [event.event_type for event in events]
-
-
-@pytest.fixture(autouse=True)
-def run_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make this test process look like a run process, with no engine installed.
-
-    Tests of the scoring side may import scoring modules into the same pytest process, and
-    the engine would rightly refuse to start a run next to them. They are hidden from
-    `sys.modules` for the length of one test and put back afterwards.
-    """
-    for name in scoring_modules_in(list(sys.modules)):
-        monkeypatch.delitem(sys.modules, name)
-    monkeypatch.setattr(engine_module, "_installed", None)
 
 
 def test_a_single_oneshot_run_writes_one_event_per_step(tmp_path: Path) -> None:
