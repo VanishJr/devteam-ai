@@ -40,9 +40,27 @@ IDs of a run (`EventIds`) and the key of its call log (`RunKey`):
   ID for the task, the attempt and the run.
 - Benchmark run outside a sweep (`run_public_task`, for `devteam run --task`): project
   "benchmark", the MBPP task ID as text ("17"), and a new ID for the attempt and the run.
-- A run outside a sweep is logged as a sweep of its own, named by its run id. So a stored
-  answer is reused only when this same run is resumed, never by another run of the same
-  task or by a retry. Runs inside a sweep get their key from the sweep runner (B-18).
+- A run outside a sweep is logged as a sweep of its own, named by its run id, with
+  repetition 1. So a stored answer is reused only when this same run is resumed, never by
+  another run of the same task or by a retry.
+- Benchmark run inside a sweep (`run_in_sweep`, for the sweep runner of B-18): the sweep
+  runner names the sweep and the repetition. The run key is the sweep, the MBPP task ID as
+  text, the variant and the repetition; the project is the sweep; attempt and run get a
+  new ID. `task_submitted` records the sweep and the repetition, so the run can be matched
+  to its entry in the sweep manifest from the event log alone.
+
+Starting a run of a sweep again with the same key makes a new run (a new run id) on the
+same call log: every step that already has a response is answered from the log, and only
+the first step without one goes to the provider. The earlier run stays in the log as it
+was; which run of a manifest entry counts is a rule of the sweep runner (B-18). This reuse
+holds while no prompt is built from a sandbox report, as in `single-oneshot`: the new run
+executes its code again, and a report that differs would change the next prompt
+(`ResumeMismatchError`). Runs of the loop (B-22) continue through resume (B-25) instead.
+
+A voided run (docs/protocol.md, section 10) must start fresh, without the answers of the
+run it replaces. With one key per sweep, task, variant and repetition, starting it again
+here would continue it. A key of its own for such a start is not offered yet; it comes
+with the decision of B-18.
 
 Resume (B-25) builds a new gateway with the same run key and asks the run's calls again
 from the first one. That works because no prompt depends on an ID, a time or anything else
@@ -206,6 +224,32 @@ class Engine:
             task_id=str(task.task_id),
         )
 
+    def run_in_sweep(
+        self, task: PublicTask, *, sweep_id: str, variant: str, repetition: int
+    ) -> str:
+        """Run `variant` on a benchmark task as one run of a sweep, and return the run id.
+
+        The run key in the call log is (`sweep_id`, task ID, `variant`, `repetition`), and
+        the sweep is the project of the run. Called again with the same key, it makes a
+        new run whose steps are answered from the call log as far as they have a response,
+        so no provider call is repeated. Another repetition is another key: its calls go
+        to the provider even if the prompts are the same.
+
+        Raises what `start_run` raises. A blank `sweep_id`, the project name of runs outside
+        a sweep ("default", "benchmark") or a `repetition` that is not a positive int is a
+        `ValueError`, and nothing is written.
+        """
+        return self._run(
+            task=task,
+            view=TaskView.from_public_task(task),
+            variant_name=variant,
+            mode=Mode.BENCHMARK,
+            project_id=sweep_id,  # inside a sweep, the sweep is the project
+            task_id=str(task.task_id),
+            sweep_id=sweep_id,
+            repetition=repetition,
+        )
+
     def _run(
         self,
         *,
@@ -215,11 +259,14 @@ class Engine:
         mode: Mode,
         project_id: str,
         task_id: str,
+        sweep_id: str | None = None,
+        repetition: int | None = None,
     ) -> str:
         """Drive one run until it waits for review or ends, and return its run id.
 
-        Nothing is written if a scoring module is loaded or the variant cannot run yet. An
-        error after `task_submitted` is raised as `RunInterruptedError`.
+        `sweep_id` and `repetition` are given for a run of a sweep only. Nothing is written
+        if a scoring module is loaded, the variant cannot run yet or an ID does not fit.
+        An error after `task_submitted` is raised as `RunInterruptedError`.
         """
         check_no_scoring_module_loaded()
         variant = get_variant(variant_name)
@@ -231,14 +278,21 @@ class Engine:
         ids = EventIds(
             project_id=project_id, task_id=task_id, attempt_id=_new_id(), run_id=_new_id()
         )
+        key, sweep_fields = _run_key(ids, variant.name, sweep_id, repetition)
         conn = connect(self._database)
         try:
             migrate(conn)
             run = _ActiveRun(ids, variant, mode, EventLog(conn), ArtifactStore(conn))
             # Built before the first event, so that a setup error leaves no run behind.
-            gateway = self._gateway(conn, run)
+            gateway = self._gateway(conn, key)
             task_hash = run.artifacts.put(task.model_dump_json())
-            run.write(TaskSubmitted, task_hash=task_hash, variant=variant.name, mode=mode.value)
+            run.write(
+                TaskSubmitted,
+                task_hash=task_hash,
+                variant=variant.name,
+                mode=mode.value,
+                **sweep_fields,
+            )
             try:
                 self._write_first_revision(run, view, gateway)
             except Exception as error:
@@ -248,15 +302,8 @@ class Engine:
             conn.close()
         return ids.run_id
 
-    def _gateway(self, conn: sqlite3.Connection, run: _ActiveRun) -> Gateway:
-        """Build the gateway of one run. This is the only place that builds one."""
-        # Outside a sweep a run is a sweep of its own, named by its run id.
-        key = RunKey(
-            sweep_id=run.ids.run_id,
-            task_id=run.ids.task_id,
-            variant=run.variant.name,
-            repetition=1,
-        )
+    def _gateway(self, conn: sqlite3.Connection, key: RunKey) -> Gateway:
+        """Build the gateway of the run with call log key `key`. Nothing else builds one."""
         # The cap is a parameter of every call, so a run resumed with another cap is refused.
         parameters = {**self._call_parameters, "token_cap": self._token_cap}
         return Gateway(self._client, CallLog(conn, key, parameters), token_cap=self._token_cap)
@@ -316,6 +363,27 @@ class Engine:
 def _new_id() -> str:
     """Return a new ID for a task, an attempt or a run."""
     return uuid.uuid4().hex
+
+
+def _run_key(
+    ids: EventIds, variant: str, sweep_id: str | None, repetition: int | None
+) -> tuple[RunKey, dict[str, Any]]:
+    """Return the call log key of a run and the sweep fields of its `task_submitted`.
+
+    Outside a sweep (`sweep_id` None) a run is a sweep of its own, named by its run id,
+    with repetition 1, and `task_submitted` gets no sweep fields.
+    """
+    if sweep_id is None:
+        key = RunKey(sweep_id=ids.run_id, task_id=ids.task_id, variant=variant, repetition=1)
+        return key, {}
+    # The sweep is the project of its runs; it must not share one with runs outside a sweep.
+    if sweep_id in (PRODUCT_PROJECT_ID, BENCHMARK_PROJECT_ID):
+        raise ValueError(f"{sweep_id!r} is the project of runs outside a sweep, not a sweep id")
+    # Checked here, before anything is written: RunKey would turn True into 1 and "2" into 2.
+    if type(repetition) is not int or repetition < 1:
+        raise ValueError(f"repetition must be a positive int, got {repetition!r}")
+    key = RunKey(sweep_id=sweep_id, task_id=ids.task_id, variant=variant, repetition=repetition)
+    return key, {"sweep_id": sweep_id, "repetition": repetition}
 
 
 # The engine `start_run` uses. Set once at startup with `install_engine`.

@@ -36,7 +36,7 @@ from devteam.domain.models import (
     TaskSpec,
     TaskView,
 )
-from devteam.llm.call_log import read_calls
+from devteam.llm.call_log import RunKey, read_calls
 from devteam.llm.client import LLMRequest, RequestPart, TokenUsage
 from devteam.llm.fake import ScriptedLLM, Session, SessionStep
 from devteam.llm.gateway import ProviderError
@@ -512,3 +512,141 @@ def test_start_run_uses_the_installed_engine(tmp_path: Path) -> None:
 def test_start_run_without_an_installed_engine_is_refused() -> None:
     with pytest.raises(EngineNotInstalledError):
         start_run(SPEC)
+
+
+# --- Runs of a sweep (B-18) ---
+
+SWEEP = "sweep-1"
+
+
+def run_in_sweep(setup: Setup, repetition: int = 1) -> str:
+    """Run single-oneshot on the public task as one run of the sweep SWEEP."""
+    return setup.engine.run_in_sweep(
+        PUBLIC_TASK, sweep_id=SWEEP, variant="single-oneshot", repetition=repetition
+    )
+
+
+def test_a_run_of_a_sweep_is_keyed_by_sweep_task_variant_and_repetition_in_the_sweep_project(
+    tmp_path: Path,
+) -> None:
+    setup = make(tmp_path, [code_step()])
+
+    run_id = run_in_sweep(setup, repetition=2)
+
+    events = events_of(setup.database, run_id)
+    assert types_of(events)[-1] == "run_ready_for_review"
+    assert all(event.ids.project_id == SWEEP for event in events)
+    assert all(event.ids.task_id == "17" and event.ids.run_id == run_id for event in events)
+    submitted = events[0]
+    assert isinstance(submitted, TaskSubmitted)
+    assert (submitted.sweep_id, submitted.repetition) == (SWEEP, 2)
+    assert (submitted.variant, submitted.mode) == ("single-oneshot", "benchmark")
+    with closing(connect(setup.database)) as conn:
+        [logged] = read_calls(conn, SWEEP)
+        assert read_calls(conn, run_id) == []  # the run is not a sweep of its own
+    assert logged.run == RunKey(
+        sweep_id=SWEEP, task_id="17", variant="single-oneshot", repetition=2
+    )
+    assert logged.call_id == events[1].llm_call_id
+    assert setup.author.seen == [TaskView.from_public_task(PUBLIC_TASK)]
+
+
+def test_a_run_of_a_sweep_started_again_with_the_same_key_makes_no_second_provider_call(
+    tmp_path: Path,
+) -> None:
+    setup = make(tmp_path, [code_step()])  # the session has one answer, for one call
+    setup.engine._sandbox = BrokenSandbox()  # the first start stops after the model answered
+    with pytest.raises(RunInterruptedError) as raised:
+        run_in_sweep(setup)
+    setup.engine._sandbox = setup.sandbox
+
+    second = run_in_sweep(setup)
+
+    assert len(setup.llm.calls) == len(setup.llm.counted) == 1
+    first = events_of(setup.database, raised.value.run_id)
+    again = events_of(setup.database, second)
+    assert second != raised.value.run_id
+    assert types_of(first) == ["task_submitted", "revision_created"]
+    assert types_of(again)[-1] == "run_ready_for_review"
+    assert again[1].llm_call_id == first[1].llm_call_id  # the stored answer
+    assert again[1].tokens_used == first[1].tokens_used  # its tokens are counted once
+    with closing(connect(setup.database)) as conn:
+        assert len(read_calls(conn, SWEEP)) == 1
+
+
+def test_another_repetition_of_a_sweep_calls_the_provider_again_for_the_same_prompt(
+    tmp_path: Path,
+) -> None:
+    setup = make(tmp_path, [code_step(), code_step()], reports=[report(), report()])
+
+    run_in_sweep(setup, repetition=1)
+    run_in_sweep(setup, repetition=2)
+
+    assert len(setup.llm.calls) == 2
+    with closing(connect(setup.database)) as conn:
+        first, second = read_calls(conn, SWEEP)
+    assert (first.run.repetition, second.run.repetition) == (1, 2)
+    assert first.request == second.request
+
+
+@pytest.mark.parametrize(
+    ("sweep_id", "repetition"),
+    [
+        ("", 1),
+        ("   ", 1),
+        (17, 1),
+        ("benchmark", 1),  # the project of benchmark runs outside a sweep
+        ("default", 1),  # the project of product runs
+        (SWEEP, 0),
+        (SWEEP, -1),
+        (SWEEP, True),
+        (SWEEP, "2"),
+        (SWEEP, 1.0),
+    ],
+)
+def test_a_run_of_a_sweep_with_a_bad_sweep_id_or_repetition_writes_nothing(
+    tmp_path: Path, sweep_id: object, repetition: object
+) -> None:
+    setup = make(tmp_path, [code_step()])
+
+    with pytest.raises(ValueError):
+        setup.engine.run_in_sweep(
+            PUBLIC_TASK, sweep_id=sweep_id, variant="single-oneshot", repetition=repetition
+        )
+
+    assert not setup.database.exists()
+    assert setup.llm.counted == []
+
+
+@pytest.mark.parametrize(
+    ("variant", "error"), [("team", NotImplementedError), ("no-such-variant", ValueError)]
+)
+def test_a_run_of_a_sweep_refuses_a_variant_that_cannot_run_before_anything_is_written(
+    tmp_path: Path, variant: str, error: type[Exception]
+) -> None:
+    setup = make(tmp_path, [code_step()])
+
+    with pytest.raises(error):
+        setup.engine.run_in_sweep(PUBLIC_TASK, sweep_id=SWEEP, variant=variant, repetition=1)
+
+    assert not setup.database.exists()
+
+
+def test_a_run_outside_a_sweep_keeps_its_key_and_its_task_submitted_payload(
+    tmp_path: Path,
+) -> None:
+    setup = make(tmp_path, [code_step(), code_step()], reports=[report(), report()])
+
+    run_ids = [setup.engine.start_run(SPEC), setup.engine.run_public_task(PUBLIC_TASK)]
+
+    with closing(connect(setup.database)) as conn:
+        for run_id in run_ids:
+            submitted = EventLog(conn).read_run(run_id)[0]
+            assert set(submitted.payload) == {"task_hash", "variant", "mode"}
+            [logged] = read_calls(conn, run_id)  # still a sweep of its own
+            assert logged.run == RunKey(
+                sweep_id=run_id,
+                task_id=submitted.task_id,
+                variant="single-oneshot",
+                repetition=1,
+            )
