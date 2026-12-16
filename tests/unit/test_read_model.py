@@ -1,4 +1,8 @@
-"""The engine and read-model contract, and the fake read model that tests build on."""
+"""The engine and read-model contract, and the fake read model that tests build on.
+
+The behaviour the fake shares with the real read model is tested against both in
+test_queries.py.
+"""
 
 import inspect
 from datetime import UTC, datetime
@@ -71,13 +75,6 @@ def test_engine_and_queries_match_the_contract() -> None:
     assert get_type_hints(queries.get_run) == {"run_id": str, "return": RunDetail}
 
 
-def test_real_queries_are_not_implemented_yet() -> None:
-    with pytest.raises(NotImplementedError, match="B-11"):
-        queries.list_runs()
-    with pytest.raises(NotImplementedError, match="B-11"):
-        queries.get_run("run-1")
-
-
 # --- fake read model (fixture in tests/conftest.py) ---
 
 
@@ -136,8 +133,3 @@ def test_fake_read_model_never_replaces_a_stored_run(fake_read_model) -> None:
     assert len(fake_read_model.list_runs()) == 2
     with pytest.raises(ValueError, match="already has a run"):
         fake_read_model.add_run(finished_run())
-
-
-def test_fake_read_model_raises_key_error_for_an_unknown_run(fake_read_model) -> None:
-    with pytest.raises(KeyError):
-        fake_read_model.get_run("no-such-run")
