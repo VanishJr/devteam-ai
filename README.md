@@ -81,5 +81,6 @@ MBPP is released under CC-BY-4.0 and MBPP+ under Apache-2.0. Neither dataset is 
 repository: `uv run devteam data fetch` downloads both at pinned revisions into the gitignored
 `data/raw/` folder and checks their SHA-256 checksums. `uv run devteam data split` then writes
 what agents may see (task text and function signature) to `data/public/`, and the tests and
-reference solutions, each record with a leak marker, to `data/hidden/`. See the license review in
-the proposal.
+reference solutions, each record with a leak marker, to `data/hidden/`. A second split draws new
+markers, so it refuses to replace hidden records unless it is run with `--force`; run the leak
+audit of every sweep made with the earlier records first. See the license review in the proposal.

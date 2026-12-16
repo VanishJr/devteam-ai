@@ -62,7 +62,7 @@ def cmd_data_split(args: argparse.Namespace) -> int:
     """Write public and hidden records to separate folders."""
     from devteam.benchmark import split
 
-    return split.main(with_signatures=not args.no_signatures)
+    return split.main(with_signatures=not args.no_signatures, force=args.force)
 
 
 def cmd_data_freeze(args: argparse.Namespace) -> int:
@@ -117,6 +117,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-signatures",
         action="store_true",
         help="leave the function signature out of the public records (fallback)",
+    )
+    split.add_argument(
+        "--force",
+        action="store_true",
+        help="replace the records of an earlier split; their markers are lost, so audit "
+        "every sweep run with them first",
     )
     _register(data_commands, "freeze", cmd_data_freeze, "freeze the task lists")
 

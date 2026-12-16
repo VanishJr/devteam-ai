@@ -124,7 +124,10 @@ def snapshot(folder) -> dict[str, bytes]:
 
 
 def write_earlier_split(root) -> dict[str, dict[str, bytes]]:
-    """Put the records of a made-up earlier split in place; return a snapshot of both."""
+    """Put the records of a made-up earlier split in place; return a snapshot of both.
+
+    A split over them needs `--force`.
+    """
     for name in ("public", "hidden"):
         (root / name).mkdir(exist_ok=True)
         (root / name / "77.json").write_text(f'{{"earlier": "{name}"}}')
@@ -634,6 +637,119 @@ def test_a_new_split_leaves_no_record_of_an_earlier_one(folders, monkeypatch) ->
     assert entries(folders) == ["hidden", "public", "raw"]  # no .split- folder stays behind
 
 
+# --- Running the split again: earlier markers are not replaced silently ---
+
+
+@pytest.mark.parametrize(
+    "public_records", [True, False], ids=["public records too", "public folder gone"]
+)
+@pytest.mark.parametrize("earlier", ["77.json", "excluded.json"])
+def test_a_split_refuses_to_replace_hidden_records_without_force(
+    folders, capsys, earlier, public_records
+) -> None:
+    (folders / "hidden").mkdir()
+    (folders / "hidden" / earlier).write_text('{"earlier": "hidden"}')
+    if public_records:  # without them: the public folder was removed to be made again
+        (folders / "public").mkdir()
+        (folders / "public" / "77.json").write_text('{"earlier": "public"}')
+    before, names_before = snapshot(folders), entries(folders)
+
+    assert cli.main(["data", "split"]) == 1
+
+    output = capsys.readouterr()
+    assert "holds the hidden records of an earlier split" in output.err
+    assert "leak audit" in output.err
+    assert "run the same command again with `--force`" in output.err  # keeps its other flags
+    assert "Wrote" not in output.out
+    assert snapshot(folders) == before
+    assert entries(folders) == names_before  # no .split- folder either
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symbolic links need extra rights on Windows")
+def test_a_symlinked_hidden_folder_that_holds_records_is_refused_too(folders, capsys) -> None:
+    (folders / "elsewhere").mkdir()
+    (folders / "elsewhere" / "77.json").write_text('{"earlier": "hidden"}')
+    (folders / "hidden").symlink_to(folders / "elsewhere", target_is_directory=True)
+    before, names_before = snapshot(folders / "elsewhere"), entries(folders)
+
+    assert cli.main(["data", "split"]) == 1
+
+    output = capsys.readouterr()
+    assert "holds the hidden records of an earlier split" in output.err
+    assert "Wrote" not in output.out
+    assert (folders / "hidden").is_symlink()
+    assert snapshot(folders / "elsewhere") == before
+    assert entries(folders) == names_before  # no public/ and no .split- folder
+
+
+def test_the_refusal_comes_before_the_raw_files_are_read(folders, capsys) -> None:
+    write_earlier_split(folders)
+    (folders / "raw" / "sanitized.json").write_text("[]")  # would fail its checksum
+
+    assert cli.main(["data", "split"]) == 1
+
+    error = capsys.readouterr().err
+    assert "--force" in error
+    assert "data fetch" not in error
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "folder",
+        pytest.param(
+            "link",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="symbolic links need extra rights on Windows"
+            ),
+        ),
+    ],
+)
+def test_a_folder_or_link_named_like_a_record_is_not_an_earlier_record(
+    folders, capsys, kind
+) -> None:
+    (folders / "hidden").mkdir()
+    if kind == "folder":
+        (folders / "hidden" / "5.json").mkdir()
+    else:
+        (folders / "mine.txt").write_text("somebody else's file")
+        (folders / "hidden" / "5.json").symlink_to(folders / "mine.txt")
+
+    assert cli.main(["data", "split"]) == 1
+
+    error = capsys.readouterr().err
+    assert "files that the split did not write" in error  # refused for what it is
+    assert "earlier split" not in error
+
+
+def test_force_replaces_the_records_of_an_earlier_split(folders, capsys) -> None:
+    write_earlier_split(folders)
+
+    assert cli.main(["data", "split", "--force"]) == 0, capsys.readouterr().err
+
+    assert entries(folders / "public") == ["2.json", "3.json"]
+    assert entries(folders / "hidden") == ["2.json", "3.json", "excluded.json"]
+    assert entries(folders) == ["hidden", "public", "raw"]
+
+
+@pytest.mark.parametrize(
+    ("folder", "record"),
+    [(None, None), ("hidden", None), ("public", "77.json")],
+    ids=["no folders", "empty hidden folder", "public records only"],
+)
+def test_a_split_needs_no_force_while_the_hidden_folder_holds_no_records(
+    folders, capsys, folder, record
+) -> None:
+    if folder is not None:
+        (folders / folder).mkdir()
+    if record is not None:
+        (folders / folder / record).write_text("{}")
+
+    assert cli.main(["data", "split"]) == 0, capsys.readouterr().err
+
+    assert entries(folders / "hidden") == ["2.json", "3.json", "excluded.json"]
+
+
 @pytest.mark.parametrize(
     "foreign",
     [
@@ -652,7 +768,7 @@ def test_no_folder_is_replaced_if_either_holds_files_the_split_did_not_write(
     (folders / foreign).write_text("mine")
     before = {name: snapshot(folders / name) for name in ("public", "hidden")}
 
-    assert cli.main(["data", "split"]) == 1
+    assert cli.main(["data", "split", "--force"]) == 1
 
     assert "files that the split did not write" in capsys.readouterr().err
     assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
@@ -665,7 +781,7 @@ def test_a_symlink_named_like_a_task_record_is_not_taken_over(folders, capsys) -
     (folders / "mine.txt").write_text("somebody else's file")
     (folders / "public" / "5.json").symlink_to(folders / "mine.txt")
 
-    assert cli.main(["data", "split"]) == 1
+    assert cli.main(["data", "split", "--force"]) == 1
 
     assert "files that the split did not write" in capsys.readouterr().err
     assert (folders / "public" / "5.json").is_symlink()
@@ -683,7 +799,7 @@ def test_no_folder_is_replaced_if_writing_a_new_folder_fails(folders, monkeypatc
 
     monkeypatch.setattr(Path, "write_text", fail_in_the_hidden_work_folder)
 
-    assert cli.main(["data", "split"]) == 1
+    assert cli.main(["data", "split", "--force"]) == 1
 
     assert "made-up disk error" in capsys.readouterr().err
     assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
@@ -706,7 +822,7 @@ def test_a_failed_swap_leaves_both_folders_as_they_were(folders, monkeypatch, ca
     before = write_earlier_split(folders)  # the public folder is replaced first
     monkeypatch.setattr(Path, "rename", rename_that_fails_to_move_the_new_hidden_folder_in(folders))
 
-    assert cli.main(["data", "split"]) == 1
+    assert cli.main(["data", "split", "--force"]) == 1
 
     assert "made-up rename error" in capsys.readouterr().err
     assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
@@ -728,7 +844,7 @@ def test_an_interrupt_while_cleaning_up_after_a_failed_swap_still_restores_both_
     monkeypatch.setattr(shutil, "rmtree", interrupt_while_removing_the_new_public_folder)
 
     with pytest.raises(KeyboardInterrupt):
-        cli.main(["data", "split"])
+        cli.main(["data", "split", "--force"])
 
     assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
 
@@ -748,7 +864,7 @@ def test_old_records_that_cannot_be_removed_are_reported_after_a_complete_split(
 
     monkeypatch.setattr(shutil, "rmtree", keep_the_old_public_folder)
 
-    assert cli.main(["data", "split"]) == 0
+    assert cli.main(["data", "split", "--force"]) == 0
 
     error = capsys.readouterr().err
     assert "the split is complete, but the earlier records in" in error
@@ -759,7 +875,7 @@ def test_old_records_that_cannot_be_removed_are_reported_after_a_complete_split(
     left = [name for name in entries(folders) if name.startswith(".")]
     assert len(left) == 1 and left[0].startswith(".public.split-old-")
 
-    assert cli.main(["data", "split"]) == 1  # the next split refuses until it is removed
+    assert cli.main(["data", "split", "--force"]) == 1  # the next split refuses until it is removed
 
     error = capsys.readouterr().err
     assert "folders that an earlier split left behind" in error
@@ -781,7 +897,7 @@ def test_an_interrupt_right_after_a_swap_leaves_both_folders_as_they_were(
     monkeypatch.setattr(Path, "rename", interrupt_after_moving_the_new_public_folder_in)
 
     with pytest.raises(KeyboardInterrupt):
-        cli.main(["data", "split"])
+        cli.main(["data", "split", "--force"])
 
     assert {name: snapshot(folders / name) for name in ("public", "hidden")} == before
     assert entries(folders) == ["hidden", "public", "raw"]
@@ -795,7 +911,7 @@ def test_a_folder_that_cannot_be_written_to_is_refused(folders, capsys) -> None:
     before = write_earlier_split(folders)
     (folders / "hidden").chmod(0o555)
     try:
-        exit_code = cli.main(["data", "split"])
+        exit_code = cli.main(["data", "split", "--force"])
     finally:
         (folders / "hidden").chmod(0o755)
 
@@ -823,7 +939,7 @@ def test_a_replaced_folder_keeps_its_permissions(folders) -> None:
     write_earlier_split(folders)
     (folders / "hidden").chmod(0o710)  # a mode that no usual umask gives a new folder
 
-    assert cli.main(["data", "split"]) == 0
+    assert cli.main(["data", "split", "--force"]) == 0
 
     assert stat.S_IMODE((folders / "hidden").stat().st_mode) == 0o710
 
@@ -842,7 +958,7 @@ def test_a_new_folder_is_private_while_it_is_written(folders, monkeypatch) -> No
     monkeypatch.setattr(Path, "write_text", note_the_mode_of_the_new_hidden_folder)
     previous_umask = os.umask(0o022)  # with it, a new folder is readable by everyone
     try:
-        exit_code = cli.main(["data", "split"])
+        exit_code = cli.main(["data", "split", "--force"])
     finally:
         os.umask(previous_umask)
 
@@ -874,11 +990,12 @@ def test_leftovers_of_an_unfinished_split_are_refused(folders, capsys, hidden_is
         (folders / name / "2.json").write_text('{"earlier": "only copy"}')
     before = snapshot(folders)
 
-    assert cli.main(["data", "split"]) == 1
+    assert cli.main(["data", "split", "--force"]) == 1
 
     error = capsys.readouterr().err
     assert "folders that an earlier split left behind" in error
     assert "Do not commit or share them: they may hold hidden records." in error
+    assert "with the markers that the leak audit needs" in error  # removing them loses those
     assert all(name in error for name in leftovers)  # those of both folders, in one message
     assert snapshot(folders) == before
 
@@ -890,7 +1007,7 @@ def test_leftovers_are_found_whatever_the_case_of_their_name(folders, capsys) ->
     (folders / leftover / "2.json").write_text('{"earlier": "only copy"}')
     before = snapshot(folders)
 
-    assert cli.main(["data", "split"]) == 1
+    assert cli.main(["data", "split", "--force"]) == 1
 
     assert leftover in capsys.readouterr().err
     assert snapshot(folders) == before

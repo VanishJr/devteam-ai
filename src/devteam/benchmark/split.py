@@ -15,6 +15,13 @@ MBPP+ reference solution; annotations and docstrings are dropped.
 The command checks its own output and fails if a public record contains an assert,
 solution code or a marker. It never writes to splits/.
 
+A split replaces the records of an earlier split, and with them the markers that the leak
+audit looks for in the call log (docs/protocol.md, section 9). So while the hidden folder
+holds records (`holds_records`), the command refuses to run, before it reads the raw
+files, unless it is given `--force`. Audit every sweep run with the earlier records
+first. A first split, into folders that are missing or hold no hidden records, needs no
+flag.
+
 How a task is split:
 
 1. `find_entry_point`: the one top-level function of the reference solution that the
@@ -24,9 +31,10 @@ How a task is split:
 3. A new marker per hidden record (`new_marker`).
 4. `public_record_problems` checks every public record as it will be written. Only if
    there is no problem are both folders replaced, each as a whole, so no record of an
-   earlier split stays behind. `write_folders` checks both folders and writes both new
-   versions before it replaces either; if a replacement fails, the other one is undone.
-   Its docstring says what is left, and named, if even that fails.
+   earlier split stays behind (if there are hidden records, only with `--force`, see
+   above). `write_folders` checks both folders and writes both new versions before it
+   replaces either; if a replacement fails, the other one is undone. Its docstring says
+   what is left, and named, if even that fails.
 
 Requirements (docs/requirements.md): D1, N4.
 """
@@ -489,6 +497,23 @@ def leftovers_of(folder: Path) -> list[Path]:
     )
 
 
+def holds_records(folder: Path) -> bool:
+    """Return whether `folder` holds a record file of the kind the split writes there.
+
+    That is a file named `<task_id>.json` or `excluded.json`. As in `check_split_folder`,
+    a folder or a symbolic link with such a name is not one: `check_split_folder` refuses
+    it later. A missing folder holds none.
+    """
+    if not folder.is_dir():
+        return False
+    return any(
+        path.is_file()
+        and not path.is_symlink()
+        and (TASK_FILE.fullmatch(path.name) or path.name == EXCLUDED_FILE)
+        for path in folder.iterdir()
+    )
+
+
 def check_split_folder(folder: Path, files: Mapping[str, str]) -> None:
     """Refuse a folder that the split must not replace with `files`.
 
@@ -540,9 +565,9 @@ def write_folders(contents: Mapping[Path, Mapping[str, str]]) -> list[Path]:
     if leftovers:
         raise SplitError(
             f"folders that an earlier split left behind: {[str(p) for p in leftovers]}. "
-            "They may hold the only copy of earlier records: check them, keep what you need, "
-            "remove them, and run the split again. Do not commit or share them: they may hold "
-            "hidden records."
+            "They may hold the only copy of earlier records, with the markers that the leak "
+            "audit needs: check them, keep what you need, remove them, and run the split again. "
+            "Do not commit or share them: they may hold hidden records."
         )
     for folder, files in contents.items():
         check_split_folder(folder, files)
@@ -596,8 +621,11 @@ def read_raw_file(raw_dir: Path, file: RawFile) -> Path:
     return path
 
 
-def main(with_signatures: bool = True) -> int:
-    """Run `devteam data split`: print a summary and return the exit code."""
+def main(with_signatures: bool = True, force: bool = False) -> int:
+    """Run `devteam data split`: print a summary and return the exit code.
+
+    With `force=True` the split replaces the hidden records of an earlier split.
+    """
     try:
         raw_dir = RawDataSettings().raw_data_dir
         public_dir = Settings().public_data_dir
@@ -617,6 +645,14 @@ def main(with_signatures: bool = True) -> int:
         public, hidden = (path_key(path) for path in (public_dir, hidden_dir))
         if public.is_relative_to(hidden) or hidden.is_relative_to(public):
             raise SplitError("the public and the hidden folder must be separate folders")
+        if not force and holds_records(hidden_dir):
+            raise SplitError(
+                f"{hidden_dir} holds the hidden records of an earlier split. A new split gives "
+                "every record a new marker, so the leak audit of a sweep run with the earlier "
+                "records could no longer find their markers (docs/protocol.md, section 9). "
+                "Audit every such sweep first, then run the same command again with `--force` "
+                "to replace both folders."
+            )
         sanitized_file, plus_file = SOURCES
         sanitized = read_sanitized(read_raw_file(raw_dir, sanitized_file))
         plus = read_plus(read_raw_file(raw_dir, plus_file))
