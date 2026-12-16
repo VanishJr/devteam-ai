@@ -19,6 +19,64 @@ goes into a new entry.
 
 ---
 
+## 2026-12-14: Data split merged
+
+**Members:** Artur Yurchenko built the data split (B-05): the split command, the signatures, the
+leak markers and the self-check. Ivan Logutov reviewed it, pushed the review fixes, and made a
+second split refuse to replace hidden records without `--force` (#73).
+
+**Completed:**
+- B-05 (#67) is merged into `main` with "Rebase and merge": Artur's commit and 28 review-fix
+  commits by Ivan. CI was green, `main` is at 1884c98, and issue #5 is closed.
+- `devteam data split` reads the two raw files of `devteam data fetch`. It writes one public
+  record per task (task text, function name and parameters) to `data/public/`, and one hidden
+  record (the original asserts and their imports, the MBPP+ test script and the reference
+  solution, with a random marker line of its own) to `data/hidden/`. A task without a signature
+  is excluded, with its reason in `excluded.json`. Before anything is written, the command checks
+  every public record for asserts, solution code, hidden test lines and markers. It never writes
+  to `splits/`. With `--no-signatures` it writes the public records without signatures, the
+  fallback of proposal section 16.
+- Finding 10 of the review (#73): every split draws new markers, so a second split would remove
+  the markers that the leak audit of an earlier sweep looks for. A second split now refuses to
+  replace hidden records unless it is run with `--force`. A first split needs no flag.
+
+**Experiments and results:**
+- One run on the real data before the merge, at the head of #67, whose tree is the same as that
+  of 1884c98: 378 MBPP+ and 427 MBPP-sanitized tasks read; 378 public and 378 hidden records
+  written, all with a signature; 0 tasks excluded; no warnings. Every public record loads through
+  `load_public_task`.
+- No model call.
+
+**Design changes:**
+- Both output folders are replaced as a whole. The split writes each new version next to its
+  folder as `.<name>.split-new-*`, moves the old version aside as `.<name>.split-old-*`, and
+  swaps back if anything fails or is interrupted, so either both folders are replaced or neither
+  is. Leftover `.split-` folders make the next split refuse.
+- Paths are compared ignoring case and Unicode form. On macOS, `.../Out` and `.../out` are one
+  folder, and without this hidden records could reach the public folder or `splits/`.
+- The self-check looks at every line of the asserts and of the imports they need, at the code
+  lines of every reference solution and at those of the task's own MBPP+ test script, from 20
+  characters on (protocol section 9). The def lines of the function that the tests call hold the
+  public signature and are skipped. Docstrings are skipped too, but only real ones: a string at
+  the start of an `if` block is code.
+- A second split needs `--force` (#73).
+
+**Obstacles and fixes:**
+- #67 was built on top of #65 (B-04) and #66 (B-06). After those were merged with "Rebase and
+  merge", the branch still held their old commits and conflicted with `main`. It was moved onto
+  `main`, without their commits, and pushed with `--force-with-lease`. At the merge it held only
+  its own 29 commits.
+- Finding 10 was left out of #67 and is fixed in its own pull request (#73).
+
+**Links:** pull requests #67 (B-05) and #73 (finding 10, this entry and the backlog update).
+Issue #5 (B-05). Commit 1884c98 (`main` after the merge).
+
+**Next:**
+- Artur: B-07 (hidden-test harness), B-08 (reference check) and B-09 (freeze the task lists).
+  B-05 and B-06, which they build on, are on `main` now.
+- The leak audit of a sweep needs the markers in `data/hidden/`. Run a second split only after
+  every sweep made with the current records has been audited.
+
 ## 2026-12-14: Public repository and protected `main`
 
 **Members:** Ivan Logutov made the repository public and set up the rules for `main`. Wai Yan Tun
