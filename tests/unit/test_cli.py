@@ -9,7 +9,7 @@ from devteam import cli
 
 SUBCOMMANDS = [
     (["serve"], cli.cmd_serve, "B-20"),
-    (["run"], cli.cmd_run, "B-16"),
+    (["run", "--task", "17"], cli.cmd_run, "B-16"),
     (["eval"], cli.cmd_eval, "B-18"),
     (["data", "fetch"], cli.cmd_data_fetch, "B-04"),
     (["data", "split"], cli.cmd_data_split, "B-05"),
@@ -28,7 +28,7 @@ def test_each_subcommand_has_its_own_function(argv, function, backlog_item) -> N
 
 
 # Subcommands whose backlog item has landed are no longer stubs.
-IMPLEMENTED = {"B-04", "B-05"}
+IMPLEMENTED = {"B-04", "B-05", "B-16"}
 STUBS = [command for command in SUBCOMMANDS if command[2] not in IMPLEMENTED]
 
 
@@ -86,3 +86,36 @@ def test_importing_the_cli_loads_no_scoring_or_hidden_data_module() -> None:
     )
 
     assert result.stdout.strip() == "[]"
+
+
+def test_run_takes_a_task_id_and_defaults_to_single_oneshot() -> None:
+    args = cli.build_parser().parse_args(["run", "--task", "17"])
+
+    assert (args.task, args.variant) == (17, "single-oneshot")
+
+
+@pytest.mark.parametrize("argv", [["run"], ["run", "--task", "seventeen"]])
+def test_run_without_a_whole_number_task_id_is_a_usage_error(argv, capsys) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+
+    assert exit_info.value.code == 2
+    assert "usage: devteam run" in capsys.readouterr().err
+
+
+def test_devteam_run_loads_its_logic_and_no_scoring_module() -> None:
+    # A fresh interpreter. The variant is refused before any setting, task or provider is
+    # touched, but only after `cmd_run` has imported the module with the run logic.
+    script = (
+        "import sys\n"
+        "import devteam.cli\n"
+        "from devteam.orchestrator.scoring_guard import scoring_modules_in\n"
+        "devteam.cli.main(['run', '--variant', 'single-iter', '--task', '1'])\n"
+        "print('devteam.orchestrator.launch' in sys.modules, scoring_modules_in(sys.modules))\n"
+    )
+
+    result = subprocess.run(  # noqa: S603 - our own code, not model-written code
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
+
+    assert result.stdout.strip() == "True []"

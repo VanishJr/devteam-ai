@@ -42,8 +42,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    """Run one variant on one task."""
-    return _not_implemented("run", "B-16")
+    """Run one variant on one public benchmark task."""
+    from devteam.orchestrator.launch import run_command
+
+    return run_command(args.task, args.variant)
 
 
 def cmd_eval(args: argparse.Namespace) -> int:
@@ -106,7 +108,9 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(metavar="COMMAND", required=True)
 
     _register(commands, "serve", cmd_serve, "start the dashboard")
-    _register(commands, "run", cmd_run, "run one variant on one task")
+    run = _register(commands, "run", cmd_run, "run one variant on one task")
+    run.add_argument("--task", type=int, required=True, help="ID of a public benchmark task")
+    run.add_argument("--variant", default="single-oneshot", help="default: single-oneshot")
     _register(commands, "eval", cmd_eval, "run a sweep over a task list")
 
     data = commands.add_parser("data", help="fetch, split and freeze benchmark data")
