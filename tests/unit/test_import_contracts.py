@@ -10,7 +10,9 @@ things stay out of its sight:
 - an option in a contract, such as `ignore_imports`, that lets an import through;
 - a new module that no contract names and no listed module imports;
 - a Python file in a folder without `__init__.py`: import-linter skips that folder, but
-  Python still imports the file.
+  Python still imports the file;
+- what the subcommands `run`, `serve` and `eval` import: `devteam.cli` is in no contract.
+  Each must import its logic from run-time modules only, so the contracts check that logic.
 
 The tests here close these gaps. Every module under `src/devteam` belongs to exactly one
 group:
@@ -64,6 +66,10 @@ DATA_AND_SCORING_SIDE = (
 )
 
 CLI = ("devteam.cli",)
+CLI_FILE = SOURCE_ROOT / "cli.py"
+# The subcommands that start runs. Each imports its logic from run-time modules only, so the
+# contracts check everything it loads (issue #60, item 2).
+RUN_TIME_COMMANDS = ("cmd_run", "cmd_serve", "cmd_eval")
 
 # Packages that are not run-time code but have run-time modules inside.
 PARENT_PACKAGES = ("devteam", "devteam.benchmark", "devteam.evaluation")
@@ -210,6 +216,39 @@ def classification_problems(
     return problems
 
 
+def command_import_problems(
+    source: str, commands: tuple[str, ...], run_time: list[str]
+) -> list[str]:
+    """Return every devteam import in the functions `commands` of `source` that is not from
+    a run-time module, and every function that is missing; empty means all is well.
+
+    A relative or dynamic import cannot be checked here, so it counts as a problem too.
+    """
+    functions = {
+        node.name: node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.FunctionDef)
+    }
+    problems = []
+    for command in commands:
+        if command not in functions:
+            problems.append(f"there is no function {command}")
+            continue
+        for node in ast.walk(functions[command]):
+            if not may_import_devteam(node):
+                continue
+            if isinstance(node, ast.Import):
+                imported = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                imported = [node.module]
+            else:
+                imported = [ast.unparse(node)]
+            problems.extend(
+                f"{command}, line {node.lineno}: {name} is not a run-time module"
+                for name in imported
+                if not any(is_inside(name, module) for module in run_time)
+            )
+    return problems
+
+
 # The checks on this repository.
 
 
@@ -236,6 +275,13 @@ def test_every_module_belongs_to_exactly_one_group() -> None:
 
 def test_every_python_file_is_inside_a_package() -> None:
     assert files_outside_packages(SOURCE_ROOT) == []
+
+
+def test_run_serve_and_eval_import_only_run_time_modules() -> None:
+    run_time = read_contracts(PYPROJECT)[HIDDEN_DATA_CONTRACTS[0]]["source_modules"]
+    source = CLI_FILE.read_text(encoding="utf-8")
+
+    assert command_import_problems(source, RUN_TIME_COMMANDS, run_time) == []
 
 
 # The checks themselves, on made-up input: a broken check must not pass in silence.
@@ -463,3 +509,42 @@ def test_a_listed_name_that_is_not_a_module_is_reported() -> None:
     )
 
     assert problems == ["devteam.gone is listed, but there is no such module"]
+
+
+FAKE_COMMAND_RUN_TIME = ["devteam.orchestrator", "devteam.web"]
+
+
+def test_a_command_that_imports_run_time_logic_passes() -> None:
+    source = (
+        "def cmd_run(args):\n"
+        "    from devteam.orchestrator.launch import run_command\n"
+        "    return run_command(args.task, args.variant)\n"
+        "def cmd_serve(args):\n"
+        "    return 1\n"
+    )
+
+    assert command_import_problems(source, ("cmd_run", "cmd_serve"), FAKE_COMMAND_RUN_TIME) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "found"),
+    [
+        ("from devteam.scoring import scorer", "devteam.scoring"),
+        ("import devteam.evaluation.metrics", "devteam.evaluation.metrics"),
+        ("from devteam import orchestrator", "devteam"),
+        ("from . import launch", "from . import launch"),
+        ("__import__('devteam.web')", "__import__('devteam.web')"),
+    ],
+)
+def test_a_command_that_imports_anything_else_is_reported(body: str, found: str) -> None:
+    source = f"def cmd_run(args):\n    {body}\n    return 0\n"
+
+    assert command_import_problems(source, ("cmd_run",), FAKE_COMMAND_RUN_TIME) == [
+        f"cmd_run, line 2: {found} is not a run-time module"
+    ]
+
+
+def test_a_missing_command_is_reported() -> None:
+    assert command_import_problems("", ("cmd_eval",), FAKE_COMMAND_RUN_TIME) == [
+        "there is no function cmd_eval"
+    ]
