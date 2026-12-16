@@ -72,6 +72,7 @@ uv run ruff format .         # format
 uv run lint-imports          # check the import contracts: hidden data, provider SDKs
 uv run devteam data fetch    # download MBPP and MBPP+ into data/raw/ (gitignored)
 uv run devteam data split    # write public and hidden records into data/public/, data/hidden/
+uv run devteam data split --force  # replace an earlier split; audit its sweeps first
 uv run pytest -m docker      # only the sandbox tests with real containers (needs Docker)
 docker build --tag devteam-sandbox:1 src/devteam/sandbox/image   # build the sandbox image
 ```
