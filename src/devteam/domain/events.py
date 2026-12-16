@@ -114,12 +114,24 @@ class RunEvent(FrozenModel):
 
 
 class TaskSubmitted(RunEvent):
-    """A run starts on a submitted task. A retry starts with AttemptStarted instead."""
+    """A run starts on a submitted task. A retry starts with AttemptStarted instead.
+
+    A run of a sweep also names its sweep and its repetition, so that the run can be
+    matched to its entry in the sweep manifest (task, variant, repetition) from the event
+    log alone. The two are set together or not at all, only in benchmark mode, and the
+    sweep is the project of the run.
+
+    Both fields are optional: events stored before they existed stay valid. They go into
+    the payload only when they are set, so a run outside a sweep stores the same payload
+    as before.
+    """
 
     event_type = "task_submitted"
     task_hash: ArtifactHash  # the task as submitted (TaskSpec or PublicTask), as JSON
     variant: VariantName
     mode: RunMode
+    sweep_id: Id | None = None
+    repetition: Annotated[StrictInt, Field(ge=1)] | None = None
 
     @model_validator(mode="after")
     def not_a_retry(self) -> Self:
@@ -127,6 +139,26 @@ class TaskSubmitted(RunEvent):
         if self.ids.is_retry:
             raise ValueError("a retry starts with attempt_started, not task_submitted")
         return self
+
+    @model_validator(mode="after")
+    def sweep_fields_fit(self) -> Self:
+        """Require both sweep fields or neither, a benchmark run, and the sweep as project."""
+        if (self.sweep_id is None) != (self.repetition is None):
+            raise ValueError("sweep_id and repetition are set together or not at all")
+        if self.sweep_id is not None:
+            if self.mode != "benchmark":
+                raise ValueError("a run of a sweep is a benchmark run")
+            if self.ids.project_id != self.sweep_id:
+                raise ValueError("the project of a run of a sweep is its sweep")
+        return self
+
+    def log_arguments(self) -> dict[str, Any]:
+        """Return the arguments of `EventLog.append`; the sweep fields only if they are set."""
+        arguments = super().log_arguments()
+        if self.sweep_id is None:
+            for name in ("sweep_id", "repetition"):
+                del arguments["payload"][name]
+        return arguments
 
 
 class AttemptStarted(RunEvent):

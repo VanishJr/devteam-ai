@@ -294,6 +294,72 @@ def test_variant_names_are_the_five_variants_of_the_engine() -> None:
         TaskSubmitted(ids=IDS, task_hash=OTHER_HASH, variant="Team ", mode="product")
 
 
+# --- task_submitted of a run of a sweep (B-18) ---
+
+SWEEP_IDS = EventIds(project_id="sweep-1", task_id="17", attempt_id="attempt-1", run_id="run-1")
+OLD_PAYLOAD = {"task_hash": OTHER_HASH, "variant": "single-oneshot", "mode": "benchmark"}
+
+
+def test_task_submitted_of_a_run_of_a_sweep_names_its_sweep_and_repetition(log) -> None:
+    event = TaskSubmitted(ids=SWEEP_IDS, **OLD_PAYLOAD, sweep_id="sweep-1", repetition=2)
+
+    stored = log.append(**event.log_arguments())
+
+    assert stored.payload == {**OLD_PAYLOAD, "sweep_id": "sweep-1", "repetition": 2}
+    assert read_event(stored) == event
+    assert log.verify().ok
+
+
+def test_task_submitted_outside_a_sweep_stores_the_payload_it_stored_before(log) -> None:
+    event = TaskSubmitted(ids=IDS, **OLD_PAYLOAD)
+
+    stored = log.append(**event.log_arguments())
+
+    assert stored.payload == OLD_PAYLOAD
+    assert (event.sweep_id, event.repetition) == (None, None)
+
+
+def test_a_task_submitted_stored_before_the_sweep_fields_existed_stays_valid(log) -> None:
+    # Written as the log stored it before B-18, not through the event class.
+    old = log.append("task_submitted", OLD_PAYLOAD, **IDS.model_dump())
+    log.append(**RunReadyForReview(ids=IDS, revision=1).log_arguments())
+
+    event = read_event(old)
+
+    assert isinstance(event, TaskSubmitted)
+    assert (event.sweep_id, event.repetition) == (None, None)
+    assert event.log_arguments()["payload"] == old.payload  # written again, it is the same
+    assert log.verify().ok
+
+
+@pytest.mark.parametrize(
+    ("ids", "mode", "sweep_fields"),
+    [
+        (SWEEP_IDS, "benchmark", {"sweep_id": "sweep-1"}),  # no repetition
+        (SWEEP_IDS, "benchmark", {"repetition": 1}),  # no sweep
+        (SWEEP_IDS, "product", {"sweep_id": "sweep-1", "repetition": 1}),
+        (IDS, "benchmark", {"sweep_id": "sweep-1", "repetition": 1}),  # project is not the sweep
+        (SWEEP_IDS, "benchmark", {"sweep_id": "sweep-1", "repetition": 0}),
+        (SWEEP_IDS, "benchmark", {"sweep_id": "sweep-1", "repetition": True}),
+        (SWEEP_IDS, "benchmark", {"sweep_id": "sweep-1", "repetition": "1"}),
+        (SWEEP_IDS, "benchmark", {"sweep_id": "sweep-1", "repetition": 1.0}),
+    ],
+)
+def test_the_sweep_fields_come_together_in_benchmark_mode_with_the_sweep_as_project(
+    ids: EventIds, mode: str, sweep_fields: dict
+) -> None:
+    with pytest.raises(ValidationError):
+        TaskSubmitted(
+            ids=ids, task_hash=OTHER_HASH, variant="single-oneshot", mode=mode, **sweep_fields
+        )
+
+
+@pytest.mark.parametrize("sweep_id", ["", "   ", 1])
+def test_the_sweep_id_is_a_non_blank_string(sweep_id: object) -> None:
+    with pytest.raises(ValidationError, match="sweep_id"):
+        TaskSubmitted(ids=SWEEP_IDS, **OLD_PAYLOAD, sweep_id=sweep_id, repetition=1)
+
+
 # --- domain is pure data ---
 
 
