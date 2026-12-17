@@ -17,7 +17,8 @@ hidden tests.
 
 University team project: Deep Learning / Generative AI (DSC120C), group GenAI_DSC120C_04.
 
-**Status:** scaffolding only. Modules are stubs with docstrings; there is no application logic yet.
+**Status:** v0.1 is in progress. The run-time core, the data download and split, and the sandbox
+are on `main`. Scoring, the sweep runner, the prompts and the dashboard are still missing.
 Work toward v0.1 (2026-12-22) follows `docs/implementation-plan.md`.
 
 | Read this | For |
