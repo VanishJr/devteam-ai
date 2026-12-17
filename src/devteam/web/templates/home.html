@@ -30,10 +30,16 @@
 <ul class="errors">
   {% for error in errors %}<li>{{ error }}</li>{% endfor %}
 </ul>
+{% if interrupted_run_id %}
+<p><a href="/runs/{{ interrupted_run_id }}">Show the interrupted run</a></p>
 {% endif %}
+{% endif %}
+{# The browser drops the first line break inside a textarea, so each one starts with its own. #}
 <form method="post" action="/runs">
+  <input type="hidden" name="form_id" value="{{ form_id }}" autocomplete="off">
   <label for="specification">Specification</label>
-  <textarea id="specification" name="specification" rows="5">{{ form.specification }}</textarea>
+  <textarea id="specification" name="specification" rows="5">
+{{ form.specification }}</textarea>
 
   <label for="function_name">Function name <span class="hint">optional, e.g. add</span></label>
   <input type="text" id="function_name" name="function_name" value="{{ form.function_name }}">
@@ -42,11 +48,25 @@
   <input type="text" id="parameters" name="parameters" value="{{ form.parameters }}">
 
   <label for="visible_examples">Visible examples <span class="hint">optional, one per line, shown to the agents</span></label>
-  <textarea id="visible_examples" name="visible_examples">{{ form.visible_examples }}</textarea>
+  <textarea id="visible_examples" name="visible_examples">
+{{ form.visible_examples }}</textarea>
 
-  <label for="held_back_checks">Held-back checks <span class="hint">optional, one per line, never shown to the agents</span></label>
-  <textarea id="held_back_checks" name="held_back_checks">{{ form.held_back_checks }}</textarea>
+  <label for="held_back_checks">Held-back checks <span class="hint">optional, one Python statement per line, never shown to the agents</span></label>
+  <textarea id="held_back_checks" name="held_back_checks">
+{{ form.held_back_checks }}</textarea>
 
-  <button type="submit">Start {{ variant }} run</button>
+  <button type="submit" autocomplete="off">Start {{ variant }} run</button>
+  <p class="notice" id="running" hidden>The run has started. Its page opens when the run has ended, which can take a few minutes.</p>
 </form>
+<script>
+  // Starting a run takes as long as the run, so show that the click has worked.
+  const form = document.querySelector("form");
+  function showRunning(running) {
+    form.querySelector("button").disabled = running;
+    document.getElementById("running").hidden = !running;
+  }
+  form.addEventListener("submit", () => showRunning(true));
+  // The browser's Back button can bring this page back as it was left.
+  window.addEventListener("pageshow", () => showRunning(false));
+</script>
 {% endblock %}

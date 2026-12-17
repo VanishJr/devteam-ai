@@ -19,7 +19,7 @@
 {% endif %}
 
 <h2>Provenance</h2>
-{% if run.provenance %}
+{% if run.provenance.model_id %}
 <table>
   {% for key, value in run.provenance.items() %}
   <tr>
@@ -38,11 +38,15 @@
 
 <h2>Sandbox load</h2>
 {% set report = run.last_execution %}
-{% if report is none %}
+{% if report_is_outdated %}
+  <p><strong>The latest revision has not been loaded in the sandbox yet.</strong> The report below is about an earlier one.</p>
+{% elif report is none %}
   <p>The code has not been loaded in the sandbox yet.</p>
 {% elif report.load_error %}
   <p><strong>The code did not load.</strong></p>
   <pre>{{ report.load_error }}</pre>
+{% elif report.end_reason != "completed" %}
+  <p><strong>The code did not load.</strong> The execution ended early: {{ report.end_reason }}.</p>
 {% else %}
   <p><strong>The code loaded in the sandbox.</strong></p>
 {% endif %}
