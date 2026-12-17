@@ -55,6 +55,7 @@ class Plan:
     none_asserts: bool = False  # does the function that returns None pass?
     none_plus: bool = False
     duration_s: float = 1.0
+    timeout_runs: tuple[int, ...] = ()  # reference runs whose MBPP+ script hits the time limit
 
 
 class PoolSandbox:
@@ -83,6 +84,8 @@ class PoolSandbox:
             run = self.executions[(task_id, kind, suite)]
             self.executions[(task_id, kind, suite)] += 1
         plan = self.plans[task_id]
+        if kind == "reference" and suite == "plus" and run in plan.timeout_runs:
+            return timed_out(tests, limits)
         if kind == "reference":
             passes = (plan.reference_plus if suite == "plus" else plan.reference_asserts)[run]
         else:
@@ -105,6 +108,28 @@ class PoolSandbox:
             duration_s=plan.duration_s,
             image=IMAGE,
         )
+
+
+def timed_out(tests: Sequence[TestCase], limits: SandboxLimits) -> ExecutionReport:
+    """What the Docker sandbox reports when the time limit stops the first test."""
+    results = [
+        TestResult(
+            test_id=test.test_id,
+            outcome="timeout" if number == 0 else "not_run",
+            message="the time limit was reached during this test" if number == 0 else "",
+            stdout="",
+            truncated=False,
+            duration_s=0,
+        )
+        for number, test in enumerate(tests)
+    ]
+    return ExecutionReport(
+        load_error=None,
+        results=results,
+        end_reason="timeout",
+        duration_s=limits.timeout_s + 0.5,  # measured until the container is stopped
+        image=IMAGE,
+    )
 
 
 # Scoring time limit 60 s by default, so a suite may take 20 s.
@@ -234,6 +259,21 @@ def test_a_slow_reference_is_excluded(folders, monkeypatch) -> None:
 )
 def test_the_reason_names_the_first_problem(folders, asserts, plus, reason) -> None:
     run_check(PoolSandbox(PLANS | {2: Plan(reference_asserts=asserts, reference_plus=plus)}))
+
+    assert {"task_id": 2, "reason": reason} in written_result(folders)["excluded"]
+
+
+@pytest.mark.parametrize(
+    ("plan", "reason"),
+    [
+        (Plan(timeout_runs=(0, 1, 2)), "reference_too_slow"),  # never finishes: not failing
+        (Plan(timeout_runs=(1,)), "reference_too_slow"),  # finishes twice: not flaky
+        # Slow but finished: the failure says more than the time.
+        (Plan(reference_plus=(True, False, True), duration_s=20.5), "reference_flaky"),
+    ],
+)
+def test_only_a_timeout_comes_before_pass_and_fail(folders, plan, reason) -> None:
+    run_check(PoolSandbox(PLANS | {2: plan}))
 
     assert {"task_id": 2, "reason": reason} in written_result(folders)["excluded"]
 
