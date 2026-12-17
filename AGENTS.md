@@ -76,6 +76,7 @@ uv run devteam data split    # write public and hidden records into data/public/
 uv run devteam data split --force  # replace an earlier split; audit its sweeps first
 uv run pytest -m docker      # only the sandbox tests with real containers (needs Docker)
 docker build --tag devteam-sandbox:3 src/devteam/sandbox/image   # build the sandbox image
+uv run devteam serve         # dashboard on http://127.0.0.1:8000
 ```
 
 Commands for running the app, building the sandbox image, fetching data and running sweeps are
