@@ -6,14 +6,15 @@ contain it. It also defines the hidden record: the format that `devteam data spl
 (implementation plan, section 4.3).
 
 One file per task, `<task_id>.json`, plus `excluded.json` with the tasks that the split
-left out and why.
+left out and why. `hidden_data_dir` resolves the folder and `load_hidden_record` reads one
+record; no other module resolves the folder (backlog B-07).
 
 Requirements (docs/requirements.md): N4.
 """
 
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from devteam.config import REPO_ROOT
@@ -58,3 +59,47 @@ class HiddenRecord(BaseModel):
     test_imports: list[str]  # import lines that the original asserts need
     asserts: list[str]  # the original MBPP asserts, one test each
     plus_test: str  # the MBPP+ test script
+
+
+class HiddenDataError(Exception):
+    """A hidden record is missing or invalid. The message never quotes the record."""
+
+
+def hidden_data_dir() -> Path:
+    """Return the hidden data folder. The only place in the code that resolves it."""
+    return HiddenDataSettings().hidden_data_dir
+
+
+def load_hidden_record(task_id: int) -> HiddenRecord:
+    """Return the hidden record of one task from the hidden data folder.
+
+    Raises HiddenDataError if `task_id` is not a whole number from 1 up, or if the task has
+    no record or its file is not a valid hidden record of that task.
+    """
+    # Checked before the path is built, as in `benchmark.public.load_public_task`: bool is a
+    # subclass of int, and a string could leave the folder.
+    if type(task_id) is not int or task_id < 1:
+        raise HiddenDataError("a task ID must be a whole number from 1 up")
+    path = hidden_data_dir() / f"{task_id}.json"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise HiddenDataError(
+            f"no hidden record for task {task_id} in {path.parent}. Run "
+            "`uv run devteam data fetch` and `uv run devteam data split` first."
+        ) from None
+    except UnicodeDecodeError:  # its repr holds the bytes of the file
+        raise HiddenDataError(f"{path.name} in {path.parent} is not UTF-8 text") from None
+    try:
+        record = HiddenRecord.model_validate_json(text)
+    except ValidationError as error:
+        # pydantic's message quotes the input, which holds hidden tests. Name the fields only.
+        fields = sorted(
+            {".".join(map(str, item["loc"])) or "(whole record)" for item in error.errors()}
+        )
+        raise HiddenDataError(
+            f"{path.name} in {path.parent} is not a valid hidden record; check the fields {fields}"
+        ) from None
+    if record.task_id != task_id:
+        raise HiddenDataError(f"{path.name} holds task {record.task_id}, not task {task_id}")
+    return record

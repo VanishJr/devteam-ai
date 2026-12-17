@@ -65,7 +65,7 @@ from devteam.benchmark.fetch import (
 )
 from devteam.config import REPO_ROOT, Settings
 from devteam.domain.models import FunctionSignature, PublicTask
-from devteam.scoring.hidden_store import EXCLUDED_FILE, HiddenDataSettings, HiddenRecord
+from devteam.scoring.hidden_store import EXCLUDED_FILE, HiddenRecord, hidden_data_dir
 
 SOURCES = (MBPP_SANITIZED, MBPP_PLUS)  # the raw files this command reads, in this order
 SPLITS_DIR = REPO_ROOT / "splits"
@@ -629,7 +629,7 @@ def main(with_signatures: bool = True, force: bool = False) -> int:
     try:
         raw_dir = RawDataSettings().raw_data_dir
         public_dir = Settings().public_data_dir
-        hidden_dir = HiddenDataSettings().hidden_data_dir
+        hidden_dir = hidden_data_dir()
     # As in `devteam data fetch`: ValidationError (an invalid value) is a ValueError, as is a
     # .env that is not UTF-8; OSError: a .env that cannot be read. Settings hold no task data.
     except (ValueError, OSError) as error:
