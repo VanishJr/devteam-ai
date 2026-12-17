@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Runs</h1>
+{% if runs_unavailable %}
+  <p class="notice">{{ runs_unavailable }}</p>
+{% elif runs %}
+<table>
+  <thead>
+    <tr><th>Task</th><th>Variant</th><th>State</th><th>Tokens</th><th>Started (UTC)</th></tr>
+  </thead>
+  <tbody>
+  {% for run in runs %}
+    <tr>
+      <td><a href="/runs/{{ run.run_id }}">{{ run.task_title }}</a></td>
+      <td>{{ run.variant }}</td>
+      <td>{{ run.state }}</td>
+      <td>{{ run.tokens_used }}</td>
+      <td>{{ run.started_at.strftime("%Y-%m-%d %H:%M") }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+  <p>No runs yet.</p>
+{% endif %}
+
+<h2>New task</h2>
+{% if start_unavailable %}<p class="notice">{{ start_unavailable }}</p>{% endif %}
+{% if errors %}
+<ul class="errors">
+  {% for error in errors %}<li>{{ error }}</li>{% endfor %}
+</ul>
+{% endif %}
+<form method="post" action="/runs">
+  <label for="specification">Specification</label>
+  <textarea id="specification" name="specification" rows="5">{{ form.specification }}</textarea>
+
+  <label for="function_name">Function name <span class="hint">optional, e.g. add</span></label>
+  <input type="text" id="function_name" name="function_name" value="{{ form.function_name }}">
+
+  <label for="parameters">Parameters <span class="hint">optional, separated by commas, e.g. a, b=2</span></label>
+  <input type="text" id="parameters" name="parameters" value="{{ form.parameters }}">
+
+  <label for="visible_examples">Visible examples <span class="hint">optional, one per line, shown to the agents</span></label>
+  <textarea id="visible_examples" name="visible_examples">{{ form.visible_examples }}</textarea>
+
+  <label for="held_back_checks">Held-back checks <span class="hint">optional, one per line, never shown to the agents</span></label>
+  <textarea id="held_back_checks" name="held_back_checks">{{ form.held_back_checks }}</textarea>
+
+  <button type="submit">Start {{ variant }} run</button>
+</form>
+{% endblock %}
