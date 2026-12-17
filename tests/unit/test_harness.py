@@ -204,6 +204,18 @@ def test_an_invalid_record_is_refused_without_quoting_it(hidden_folder) -> None:
     assert "add(1, 2)" not in str(error.value)
 
 
+@pytest.mark.parametrize(
+    "script", ["", "\n  \n", f"# {MARKER}\n", f"# {MARKER}\n\n    # no code\n"]
+)
+def test_a_record_whose_plus_script_holds_no_code_is_refused(hidden_folder, script) -> None:
+    # Such a script would only print the final line, so any code that loads would pass it.
+    empty = json.loads(RECORD.model_dump_json()) | {"plus_test": script}
+    (hidden_folder / "7.json").write_text(json.dumps(empty), encoding="utf-8")
+
+    with pytest.raises(HiddenDataError, match=r"check the fields \['plus_test'\]"):
+        harness.run_hidden_tests(CODE, 7, ScriptedSandbox(correct), LIMITS)
+
+
 @pytest.mark.parametrize("task_id", [True, 0, -3, "7", "../public/7", 7.0])
 def test_a_task_id_must_be_a_whole_number_from_1_up(hidden_folder, task_id) -> None:
     with pytest.raises(HiddenDataError, match="whole number"):

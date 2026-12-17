@@ -60,6 +60,15 @@ class HiddenRecord(BaseModel):
     asserts: list[str]  # the original MBPP asserts, one test each
     plus_test: str  # the MBPP+ test script
 
+    @field_validator("plus_test")
+    @classmethod
+    def holds_code(cls, script: str) -> str:
+        """Refuse a script of blank lines and comments only: any code would pass it."""
+        lines = [line.strip() for line in script.splitlines()]
+        if all(not line or line.startswith("#") for line in lines):
+            raise ValueError("the MBPP+ test script holds no code")
+        return script
+
 
 class HiddenDataError(Exception):
     """A hidden record is missing or invalid. The message never quotes the record."""

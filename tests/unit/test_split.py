@@ -1165,6 +1165,16 @@ def test_a_task_with_an_invalid_hidden_record_is_excluded() -> None:
     assert result.excluded == [split.Excluded(2, "the hidden record is not valid")]
 
 
+@pytest.mark.parametrize("script", ["", "# only a comment\n"])
+def test_a_task_whose_test_script_holds_no_code_is_excluded(script) -> None:
+    sanitized = {2: SanitizedTask(2, "Add.", ["assert add_numbers(1, 2) == 3"], [])}
+
+    result = split.split_records(sanitized, [PlusTask(2, ADD, script)])
+
+    assert result.public == [] and result.hidden == []
+    assert result.excluded == [split.Excluded(2, "the hidden record is not valid")]
+
+
 # --- Criterion: the split can write public records without signatures ---
 
 
