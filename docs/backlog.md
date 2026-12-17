@@ -16,7 +16,7 @@ are outlines that get full acceptance criteria when the previous release is out.
 - Terms such as run, revision and sweep are defined in the glossary of
   [proposal.md](proposal.md); the evaluation rules are in [protocol.md](protocol.md).
 
-## v0.1: feasibility and baseline (2026-12-13)
+## v0.1: feasibility and baseline (2026-12-22)
 
 v0.1 proves that the risky parts work: data with a clean public/hidden split, the sandbox,
 hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
