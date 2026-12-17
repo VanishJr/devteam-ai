@@ -409,7 +409,7 @@ held-out.
 
 ### B-20 · First dashboard page · P1
 
-**Owner:** Wai Yan · **Issue:** #20 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Wai Yan · **Issue:** #20 · **PR:** #82 · **Closed:** – · **Done by:** Wai Yan (pages, form, `devteam serve`), Ivan (review fixes: real read model, guards of the form, form parsing, error pages)
 
 **Why:** v0.1 should already be an application, and the dashboard must not be built in one week.
 
