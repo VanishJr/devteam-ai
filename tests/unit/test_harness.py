@@ -124,7 +124,10 @@ def test_the_plus_script_runs_as_one_test_with_a_final_line() -> None:
     (test,) = tests
     final_line = test.expect_final_line
     assert final_line is not None and final_line.startswith(harness.FINAL_LINE_PREFIX)
-    assert test.source == f"{RECORD.plus_test}\nprint({final_line!r})\n"
+    # The line starts on a new line and is printed by the real print, whatever the code did.
+    on_new_line = "\n" + final_line
+    final_print = f"__import__('builtins').print({on_new_line!r})"
+    assert test.source == f"{RECORD.plus_test}\n{final_print}\n"
     ast.parse(test.source)  # the script and the final print still form valid Python
 
 
