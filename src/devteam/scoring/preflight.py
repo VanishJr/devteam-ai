@@ -59,14 +59,15 @@ RESULT_FILE = "result.json"
 ELIGIBLE_FILE = "eligible.txt"
 PROGRESS_EVERY = 10  # print a progress line after this many tasks
 
-# Why a task is not eligible, most telling first; `judge` returns the first that applies.
+# Why a task is not eligible, most telling first; `judge` returns the first that applies,
+# except that a suite stopped at the time limit makes the reference too slow before anything else.
 Reason = Literal[
     "split_excluded",  # the split found no signature for it
     "record_invalid",  # its hidden record cannot be read or has no usable function name
     "reference_fails_asserts",  # the reference failed the original asserts in every run
     "reference_fails_plus",  # the reference failed the MBPP+ script in every run
     "reference_flaky",  # the reference passed some runs and failed others
-    "reference_too_slow",  # a suite took more than a third of the scoring time limit
+    "reference_too_slow",  # a suite hit the scoring time limit or took more than a third of it
     "none_passes_asserts",  # a function that returns None passed the original asserts
     "none_passes_plus",  # a function that returns None passed the MBPP+ script
 ]
@@ -133,6 +134,11 @@ def judge(
 
     `runs` are the reference runs, `none_result` the run of the function that returns None.
     """
+    suites = [suite for run in runs for suite in (run.asserts, run.plus)]
+    # A suite stopped at the time limit did not pass, but not because the reference is wrong
+    # or flaky: it is too slow. So this comes before the pass and fail checks.
+    if any(suite.end_reason == "timeout" for suite in suites):
+        return "reference_too_slow"
     asserts = [run.asserts.passed for run in runs]
     plus = [run.plus.passed for run in runs]
     if not any(asserts):
@@ -141,8 +147,7 @@ def judge(
         return "reference_fails_plus"
     if not (all(asserts) and all(plus)):
         return "reference_flaky"
-    durations = [suite.duration_s for run in runs for suite in (run.asserts, run.plus)]
-    if max(durations) > max_suite_s:
+    if max(suite.duration_s for suite in suites) > max_suite_s:
         return "reference_too_slow"
     if none_result.asserts.passed:
         return "none_passes_asserts"
