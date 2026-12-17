@@ -10,6 +10,7 @@ The runner loads the code once, as the module `solution`, then runs each test in
 copy of that module: names that a test sets reach neither the code nor another test. It
 writes one JSON line per event to its original stdout:
 
+    {"event": "started"}                     before the code is loaded
     {"event": "loaded"}                      or {"event": "load_error", "message": "..."}
     {"event": "result", "test_id": "...", "outcome": "pass" | "fail" | "error",
      "message": "...", "stdout": "...", "truncated": false, "duration_s": 0.01}
@@ -120,6 +121,7 @@ def ends_with_line(text: str, line: str) -> bool:
 
 def run(request: dict, emit) -> None:
     """Load the code, run every test and report each event through `emit`."""
+    emit({"event": "started"})  # without it, the host knows that the code never ran
     budget = OutputBudget(request["output_limit_bytes"])
     # A real module, registered as an import would do it: the standard library looks up the
     # module of a class by its name, for example for a dataclass with string annotations.

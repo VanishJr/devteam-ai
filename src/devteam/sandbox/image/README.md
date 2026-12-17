@@ -13,7 +13,7 @@ the containers is [`../docker_runner.py`](../docker_runner.py).
 Build it from the repository root:
 
 ```bash
-docker build --tag devteam-sandbox:2 src/devteam/sandbox/image
+docker build --tag devteam-sandbox:3 src/devteam/sandbox/image
 ```
 
 When the Dockerfile or the runner changes, raise the tag number here and in `DEFAULT_IMAGE` in
