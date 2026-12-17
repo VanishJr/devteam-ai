@@ -6,10 +6,14 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "anthropic>=2.17.0",
+    "fastapi>=0.168.1",
     "httpx2>=2.18.0",
+    "jinja2>=3.1.6",
     "pyarrow>=26.0.1",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
+    "python-multipart>=0.0.36",
+    "uvicorn>=0.58.0",
 ]
 
 [project.scripts]
@@ -117,6 +121,7 @@ unmatched_ignore_imports_alerting = "none"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.29.0",
     "import-linter>=2.17",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
