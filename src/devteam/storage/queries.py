@@ -31,9 +31,13 @@ Where each field comes from:
   log: if a run stopped after saving a revision and before executing it, the report
   belongs to the revision before. The events say which revision each report is about.
 - Tokens: the LLM call log. `tokens_used` is the sum of input and output tokens over every
-  billed attempt of the run, counted like the gateway's ledger. The event log knows only
-  the total at the last revision, which would be 0 for a run that ended before its first
-  revision.
+  billed attempt under the run's key in the call log, counted like the gateway's ledger.
+  The event log knows only the total at the last revision, which would be 0 for a run that
+  ended before its first revision. A run of a sweep that is started again with the same
+  key, for example after an interruption, is a new run on the same call log: the two runs
+  share one key and show the same sum (`_call_log_key`). So neither `tokens_used` nor
+  `provenance["tokens"]` may be added up over runs: two runs of one key would count the
+  same calls twice. A total over a sweep is a sum over the call log, not over the runs.
 - Provenance: model id and prompt version of the call that wrote the last revision
   (`revision_created.llm_call_id`), and the tokens per role.
 
@@ -114,7 +118,7 @@ class RunSummary(FrozenModel):
     task_title: str
     variant: str
     state: str  # a state name from proposal section 6, or "interrupted"
-    tokens_used: int = Field(ge=0)
+    tokens_used: int = Field(ge=0)  # of the run's call log key: never add up over runs
     started_at: AwareDatetime  # a datetime with a time zone; the read model uses UTC
 
 
@@ -237,11 +241,19 @@ def _start_of(first: Event) -> TaskSubmitted:
 def _call_log_key(start: TaskSubmitted) -> CallLogKey:
     """Return the key under which the LLM call log keeps the calls of the run.
 
-    The rule is the engine's (`Engine._gateway`): a run outside a sweep is logged as a
-    sweep of its own, named by its run id, with repetition 1. This is the only place in
-    the read model that repeats it.
+    The rule is the engine's (`orchestrator.engine._run_key`); this is the only place in
+    the read model that repeats it. A run of a sweep is logged under its sweep and its
+    repetition, which its `task_submitted` records. A run outside a sweep is logged as a
+    sweep of its own, named by its run id, with repetition 1.
+
+    A run of a sweep started again with the same key (sweep, task, variant, repetition)
+    is a new run with a new run id, but its calls go to the same place: answered steps are
+    taken from the log, new ones are added to it. Both runs therefore show the same tokens:
+    the sum under the key at the moment of the read, including what the other run spent.
     """
-    return (start.ids.run_id, start.ids.task_id, start.variant, 1)
+    if start.sweep_id is None:
+        return (start.ids.run_id, start.ids.task_id, start.variant, 1)
+    return (start.sweep_id, start.ids.task_id, start.variant, start.repetition)
 
 
 def _summary_fields(

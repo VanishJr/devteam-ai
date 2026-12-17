@@ -353,6 +353,57 @@ def test_tokens_count_every_billed_attempt_of_the_run_and_nothing_else(
     assert get_run("run-1").tokens_used == 460
 
 
+# --- runs inside a sweep: the call log key is the sweep, task, variant and repetition ---
+
+IN_SWEEP = {"sweep_id": "sweep-1", "variant": "single-oneshot"}
+
+
+def test_each_repetition_of_a_sweep_counts_the_tokens_under_its_own_key(database: Path) -> None:
+    steps = [code_step(input_tokens=420, output_tokens=95), code_step()]
+    engine = make_engine(database, steps)
+    first = engine.run_in_sweep(PUBLIC_TASK, **IN_SWEEP, repetition=1)
+    second = engine.run_in_sweep(PUBLIC_TASK, **IN_SWEEP, repetition=2)
+
+    assert [(run.run_id, run.state, run.tokens_used) for run in list_runs()] == [
+        (first, "ready_for_review", 515),
+        (second, "ready_for_review", 400),
+    ]
+    detail = get_run(second)
+    assert detail.task_title == "Write a function that adds two numbers."
+    assert detail.provenance == {
+        "model_id": "scripted-llm",
+        "prompt_version": "test-stub",
+        "tokens": {"single": 400},
+    }
+
+
+@pytest.mark.parametrize(
+    ("first_steps", "restart_steps"),
+    [
+        # The provider fails before it answers; the restart pays for the call.
+        ([SessionStep(role="single", call_kind="code", error="fatal")], [code_step()]),
+        # The sandbox fails after the answer is stored; the restart takes it from the log.
+        ([code_step()], []),
+    ],
+)
+def test_an_interrupted_run_and_its_restart_in_a_sweep_share_one_key_and_one_token_sum(
+    database: Path, first_steps: list[SessionStep], restart_steps: list[SessionStep]
+) -> None:
+    with pytest.raises(RunInterruptedError) as raised:
+        make_engine(database, first_steps, reports=[]).run_in_sweep(
+            PUBLIC_TASK, **IN_SWEEP, repetition=1
+        )
+    restarted = make_engine(database, restart_steps, reports=[report()])
+    restart = restarted.run_in_sweep(PUBLIC_TASK, **IN_SWEEP, repetition=1)
+
+    interrupted = raised.value.run_id
+    assert [(run.run_id, run.state, run.tokens_used) for run in list_runs()] == [
+        (interrupted, INTERRUPTED, 400),
+        (restart, "ready_for_review", 400),
+    ]
+    assert get_run(interrupted).provenance["tokens"] == get_run(restart).provenance["tokens"]
+
+
 # --- get_run: events, revisions, last execution, provenance ---
 
 
