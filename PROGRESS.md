@@ -19,6 +19,107 @@ goes into a new entry.
 
 ---
 
+## 2026-12-17: Run-time core, data download and sandbox
+
+This entry covers the development work merged from 2026-12-05 to 2026-12-17. The data split and
+the public repository have their own entries of 2026-12-14.
+
+**Members:** Ivan Logutov built the run-time core: settings (B-03), event log and artifact store
+(B-11), LLM gateway (B-12), Claude adapter (B-13), budget ledger (B-14), LLM call log (B-15), the
+engine (B-10), the part of B-16 that needs no prompt, and the engine entry point and price table
+for B-18. Artur Yurchenko built the data download (B-04) and the Docker sandbox (B-06), and
+reviewed Ivan's code. Ivan reviewed B-04 and B-06 and added the review fixes. Wai Yan Tun added
+the CODEOWNERS file (B-02, #64).
+
+**Completed:**
+- Step 0, the contracts between modules (#44), and the CI workflow of B-01 (#47) are merged. The
+  entry of 2026-12-05 lists both as in review.
+- B-03 (#50): typed settings read from `.env`. The API keys are stored as secrets and checked
+  only when a call needs them, so tests and CI run without a key.
+- B-11 (#51): SQLite schema with migrations, an append-only, hash-chained event log and a
+  content-addressed artifact store. The database rejects updates and deletes.
+- B-12 (#53): the LLM gateway with retries, and the scripted LLM that replays a session of
+  responses. Tests of the gateway, the engine and `devteam run` use it instead of a provider.
+- B-13 (#56): the Claude adapter. The SDK's own retries are off; the gateway retries and logs
+  every attempt.
+- B-14 (#62): the budget ledger. Before every call the gateway counts the input, limits the
+  response to what is left of the run's cap, and refuses the call if less than 2,000 tokens
+  would remain.
+- B-15 (#58): the LLM call log, one row per attempt, with the request parts tagged by origin for
+  the leak audit. A stored response is reused only for the same sweep, task, variant, repetition
+  and step.
+- B-10 in four parts: state machine and variant configurations (#52), handoff types and the task
+  view (#57), event types (#61), and the engine with the check that no scoring module is loaded
+  when a run starts (#69).
+- B-04 (#65): `devteam data fetch` downloads MBPP-sanitized and MBPP+ at pinned commits and
+  checks size and SHA-256. A second run downloads nothing.
+- B-06 (#66): the Docker sandbox. Each execution gets a new container without network, with a
+  read-only root and limits on time, memory, CPU, processes, scratch space and output. Docker
+  tests prove these limits except CPU, where a unit test checks that the limit is passed to
+  Docker. CI runs them on the pinned image.
+- B-16, first part (#77): the engine is built from the settings in one place, the single agent
+  makes one code call and at most one repair call, and `devteam run` starts a run on a public
+  task. The command refuses to run until the prompt templates are written, which may happen only
+  after B-09 is merged. A test drives `single-oneshot` end to end on the scripted LLM and the
+  fake sandbox.
+- Preparation for B-18 (#75): `Engine.run_in_sweep` runs a task as part of a sweep, and
+  `llm/pricing.py` holds the prices of Claude Haiku 5.5 and Claude Sonnet 5.5.
+- Guards: every run-time module is listed in the import contracts (#59), a test checks that every
+  module is in exactly one group, such as run-time or scoring (#63), and another that `run`,
+  `serve` and `eval` import run-time modules only (#77).
+- License: MIT (#49, one criterion of B-02).
+- 1,315 tests pass on `main` at c07a33a (after #73); 23 of them need Docker. None of them calls
+  a provider.
+
+**Experiments and results:**
+- One real model call, made by hand on 2026-12-11 with the `live` test of B-13: it passed, model
+  id `claude-haiku-5-5`, 217 input and 10 output tokens, none cached. The count before the call
+  also gave 217 input tokens, so the budget's count matched what was billed.
+- No pilot and no sweep yet.
+
+**Design changes:**
+- Budget (#62): the ledger adds the usage the provider bills, not the count made before the
+  call. A response that was billed but cannot be used is counted too.
+- Call log (#58): the id of a call is the SHA-256 of its row, so an event that names the call
+  puts the whole call under the hash chain.
+- Events (#61): `revision_created` carries the run's running token total, for the comparison at
+  equal spend. `load_checked` records whether `single-oneshot` code loads, without claiming a
+  test result.
+- Engine (#69): an error that is not a result of the run, such as a provider or sandbox failure,
+  writes no event. The run is left interrupted, and the caller gets its run id. Only an outage
+  that outlasts the retries, a Docker daemon failure and a host crash void a run (protocol,
+  section 10). On a rejected key or request the sweep runner should stop instead.
+- Sweeps (#75): `task_submitted` records the sweep and the repetition of a run. How a voided run
+  starts again with a fresh key is left to B-18; the options are in #18.
+- Refusals (#77): a refusal gets no repair call and ends the run as `failed`. The wording for
+  `docs/protocol.md` is in #16 and must be added before the protocol is tagged.
+
+**Obstacles and fixes:**
+- v0.1 was due on 2026-12-13 and is not released. The new date is 2026-12-22. v0.2 (2026-12-27)
+  and v1.0 (2027-01-03) keep their dates, which leaves five days between v0.1 and v0.2. The
+  schedules in the implementation plan and the proposal are updated (#78).
+- Still open for v0.1: B-07 to B-09, the prompt templates of B-16, B-17 to B-21, and B-01, whose
+  hash check needs the frozen lists. The hard dependency is B-07, then B-08, then B-09: no prompt
+  may be written before the task lists are frozen. The pilot needs the prompt, the scorer (B-17)
+  and the sweep runner (B-18).
+- B-10 did not fit one pull request of under 400 lines, so it was split into four.
+- import-linter follows import chains only from the modules it lists, so a module that nothing
+  imports was not covered (#54). All run-time modules are listed now, and a test finds such gaps.
+- `devteam run` accepts any public task, also a held-out one. It cannot start a run yet; #76
+  (open) will restrict it to the dev list.
+
+**Links:** pull requests #44, #47, #49 to #53, #56 to #59, #61 to #66, #69, #75, #77
+and #78 (this entry and the new date). Commits 646eef4
+(`main` after #77) and c07a33a (`main` after #73). Notes for the next items in #16, #18, #20 and
+#25.
+
+**Next:**
+- Artur: B-07 (hidden-test harness), then B-08 and B-09; after that B-17 and B-18.
+- Ivan: the read model for the dashboard (#55) and the dev-list check of `devteam run` (#76).
+  After B-09 the prompt templates of B-16. Once B-17 and B-18 are in too, the pilot B-19, which
+  makes paid calls and needs an explicit OK.
+- Wai Yan: B-20, the first dashboard page (notes in #20), and B-21, the v0.1 release.
+
 ## 2026-12-14: Data split merged
 
 **Members:** Artur Yurchenko built the data split (B-05): the split command, the signatures, the
