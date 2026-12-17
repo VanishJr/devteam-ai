@@ -159,7 +159,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-07 · Hidden-test harness · P0
 
-**Owner:** unassigned · **Issue:** #7 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Artur · **Issue:** #7 · **PR:** #80 · **Closed:** – · **Done by:** Artur (harness, loading of hidden records), Ivan (review fixes: final line that the code cannot spoil, reloadable results, refusal of empty MBPP+ scripts, errors without unknown keys)
 
 **Why:** scoring must give the right answer for a known-correct and a known-wrong solution before
 anything depends on it.
