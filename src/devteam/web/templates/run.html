@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}{{ run.task_title }} · DevTeam AI{% endblock %}
+{% block content %}
+<h1>{{ run.task_title }}</h1>
+<table>
+  <tr><th>Run</th><td>{{ run.run_id }}</td></tr>
+  <tr><th>Variant</th><td>{{ run.variant }}</td></tr>
+  <tr><th>State</th><td>{{ run.state }}</td></tr>
+  <tr><th>Tokens used</th><td>{{ run.tokens_used }}</td></tr>
+  <tr><th>Started (UTC)</th><td>{{ run.started_at.strftime("%Y-%m-%d %H:%M:%S") }}</td></tr>
+</table>
+
+<h2>Code revision</h2>
+{% if run.revisions %}
+  <p>Revision {{ run.revisions | length }} of {{ run.revisions | length }}</p>
+  <pre><code>{{ run.revisions[-1] }}</code></pre>
+{% else %}
+  <p>No code revision yet.</p>
+{% endif %}
+
+<h2>Provenance</h2>
+{% if run.provenance %}
+<table>
+  {% for key, value in run.provenance.items() %}
+  <tr>
+    <th>{{ key }}</th>
+    <td>
+      {% if value is mapping %}
+        {% for role, amount in value.items() %}{{ role }}: {{ amount }}{% if not loop.last %}, {% endif %}{% endfor %}
+      {% else %}{{ value }}{% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+  <p>No provenance recorded yet.</p>
+{% endif %}
+
+<h2>Sandbox load</h2>
+{% set report = run.last_execution %}
+{% if report is none %}
+  <p>The code has not been loaded in the sandbox yet.</p>
+{% elif report.load_error %}
+  <p><strong>The code did not load.</strong></p>
+  <pre>{{ report.load_error }}</pre>
+{% else %}
+  <p><strong>The code loaded in the sandbox.</strong></p>
+{% endif %}
+{% if report is not none %}
+<table>
+  <tr><th>End</th><td>{{ report.end_reason }}</td></tr>
+  <tr><th>Duration</th><td>{{ "%.2f" | format(report.duration_s) }} s</td></tr>
+  <tr><th>Image</th><td>{{ report.image }}</td></tr>
+</table>
+{% endif %}
+
+<h2>Events</h2>
+{% if run.events %}
+<table>
+  <thead><tr><th>Time</th><th>Event</th></tr></thead>
+  <tbody>
+  {% for event in run.events %}
+    <tr><td>{{ event.time }}</td><td>{{ event.type }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+  <p>No events yet.</p>
+{% endif %}
+<p><a href="/">Back to all runs</a></p>
+{% endblock %}

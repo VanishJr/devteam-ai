@@ -38,7 +38,9 @@ def _not_implemented(command: str, backlog_item: str) -> int:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     """Start the dashboard."""
-    return _not_implemented("serve", "B-20")
+    from devteam.web.app import serve_command
+
+    return serve_command(args.host, args.port)
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -107,7 +109,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"devteam {__version__}")
     commands = parser.add_subparsers(metavar="COMMAND", required=True)
 
-    _register(commands, "serve", cmd_serve, "start the dashboard")
+    serve = _register(commands, "serve", cmd_serve, "start the dashboard")
+    serve.add_argument(
+        "--host", default="127.0.0.1", help="default: 127.0.0.1 (this computer only)"
+    )
+    serve.add_argument("--port", type=int, default=8000, help="default: 8000")
     run = _register(commands, "run", cmd_run, "run one variant on one task")
     run.add_argument("--task", type=int, required=True, help="ID of a public benchmark task")
     run.add_argument("--variant", default="single-oneshot", help="default: single-oneshot")
