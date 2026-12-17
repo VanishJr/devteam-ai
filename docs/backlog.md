@@ -409,7 +409,7 @@ held-out.
 
 ### B-20 · First dashboard page · P1
 
-**Owner:** unassigned · **Issue:** #20 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Wai Yan · **Issue:** #20 · **PR:** – · **Closed:** – · **Done by:** –
 
 **Why:** v0.1 should already be an application, and the dashboard must not be built in one week.
 
