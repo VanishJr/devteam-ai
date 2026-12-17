@@ -28,7 +28,7 @@ import dataclasses
 import secrets
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field
 
 from devteam.config import Settings
 from devteam.domain.models import EndReason, ExecutionReport, TestCase, TestOutcome
@@ -66,10 +66,9 @@ class HiddenTestResult(BaseModel):
     plus: SuiteResult
     image: str  # sandbox image tag and digest
 
-    @computed_field
     @property
     def solved(self) -> bool:
-        """True if both suites passed."""
+        """True if both suites passed. Not a field, so it is not saved."""
         return self.asserts.passed and self.plus.passed
 
 
