@@ -91,6 +91,21 @@ def test_a_correct_solution_that_prints_still_passes(sandbox) -> None:
     assert result.solved is True
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "def remove_char(s, ch):\n    print(s, end='')\n    return s.replace(ch, '')\n",
+        "def print(*args, **kwargs):\n    pass\n\n" + CORRECT,
+    ],
+    ids=["output without a newline at the end", "its own print function"],
+)
+def test_a_correct_solution_cannot_hide_the_final_line(sandbox, code) -> None:
+    result = harness.run_suites(code, RECORD, sandbox, LIMITS)
+
+    assert result.plus.final_line_seen is True
+    assert result.solved is True
+
+
 def test_a_wrong_solution_fails(sandbox) -> None:
     result = harness.run_suites(WRONG, RECORD, sandbox, LIMITS)
 

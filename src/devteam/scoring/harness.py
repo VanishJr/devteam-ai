@@ -94,10 +94,17 @@ def assert_tests(record: HiddenRecord) -> list[TestCase]:
 
 
 def plus_test(record: HiddenRecord, final_line: str) -> TestCase:
-    """The MBPP+ script as one test that prints `final_line` after its last statement."""
+    """The MBPP+ script as one test that prints `final_line` after its last statement.
+
+    The line is printed on a new line, because the last output of the code under test may
+    not end with one, and by the print of `builtins`, because the code may define a
+    `print` of its own.
+    """
+    on_new_line = "\n" + final_line
+    final_print = f"__import__('builtins').print({on_new_line!r})"
     return TestCase(
         test_id=PLUS_TEST_ID,
-        source=f"{record.plus_test}\nprint({final_line!r})\n",
+        source=f"{record.plus_test}\n{final_print}\n",
         expect_final_line=final_line,
     )
 
