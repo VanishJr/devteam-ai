@@ -21,7 +21,7 @@ How one execution works:
    ExecutionReport: one result per test, in order. Text from the container is made
    safe to save first.
 
-The image is built with `docker build --tag devteam-sandbox:1 src/devteam/sandbox/image`.
+The image is built with `docker build --tag devteam-sandbox:2 src/devteam/sandbox/image`.
 
 Requirements (docs/requirements.md): N1, N2, E4.
 """
@@ -39,7 +39,7 @@ from devteam.domain.models import EndReason, ExecutionReport, TestCase, TestResu
 from devteam.sandbox.base import SandboxLimits
 
 IMAGE_DIR = Path(__file__).parent / "image"  # Dockerfile and runner.py
-DEFAULT_IMAGE = "devteam-sandbox:1"  # raise the number when the image changes
+DEFAULT_IMAGE = "devteam-sandbox:2"  # raise the number when the image changes
 CONTAINER_LABEL = "devteam.sandbox"  # every sandbox container carries it, for cleanup checks
 SANDBOX_USER = "10001:10001"  # the non-root user created in the Dockerfile
 DOCKER_CALL_TIMEOUT_S = 30  # for docker kill, inspect, rm and image inspect
@@ -378,7 +378,7 @@ class DockerSandbox:
         )
 
     def image_ref(self) -> str:
-        """Return the image tag with its ID, for example `devteam-sandbox:1@sha256:...`."""
+        """Return the image tag with its ID, for example `devteam-sandbox:2@sha256:...`."""
         if self._image_ref is None:
             result = self._docker("image", "inspect", "--format", "{{.Id}}", self.image)
             if result is None or result.returncode != 0:
