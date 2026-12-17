@@ -14,10 +14,11 @@ How one execution works:
    test, done.
 3. The host waits at most `timeout_s`, then kills the container. It also kills it when the
    event stream grows far beyond the output limit.
-4. `docker inspect` tells whether the kernel stopped it for memory; then the container is
-   removed, whatever happened, also after an error or Ctrl-C. If Docker cannot confirm
-   the removal, the execution raises SandboxUnavailable instead of returning a report;
-   after another error, that error is raised with a note that says so.
+4. `docker inspect` tells whether it was stopped for memory (Docker's own mark, or a
+   SIGKILL that step 3 did not send); then the container is removed, whatever happened,
+   also after an error or Ctrl-C. If Docker cannot confirm the removal, the execution
+   raises SandboxUnavailable instead of returning a report; after another error, that
+   error is raised with a note that says so.
 5. Without the event `started` the code never ran: Docker or the image failed, or the host
    was too slow. That is no result of the code, so it raises SandboxUnavailable too.
 6. `build_report` turns the events and the way the execution ended into an
@@ -51,6 +52,7 @@ DOCKER_CALL_TIMEOUT_S = 30  # for docker kill, inspect, rm and image inspect
 STREAM_FACTOR = 8
 STREAM_EXTRA_BYTES = 1024 * 1024
 STDERR_LIMIT_BYTES = 64 * 1024
+KILLED_EXIT_CODE = 137  # 128 + 9: the process was ended by the signal SIGKILL
 
 
 class SandboxUnavailable(RuntimeError):
@@ -374,7 +376,10 @@ class DockerSandbox:
             end_reason = "output_limit"
         elif timed_out:
             end_reason = "timeout"
-        elif state.get("OOMKilled"):
+        elif state.get("OOMKilled") or state.get("ExitCode") == KILLED_EXIT_CODE:
+            # Docker marks the memory limit in an event of its own, which can come after the
+            # exit or not at all. So a SIGKILL that this class did not send counts as the
+            # memory limit too. Code that kills itself looks the same and gets the same reason.
             end_reason = "out_of_memory"
         elif "done" in kinds:
             end_reason = "completed"
