@@ -263,7 +263,17 @@ def test_results_hold_no_test_text() -> None:
     dumped = result.model_dump_json()
     for hidden in [*RECORD.asserts, MARKER, "inputs = [[1, 2], [3, 4]]", "import math"]:
         assert hidden not in dumped
-    assert set(json.loads(dumped)) == {"task_id", "asserts", "plus", "image", "solved"}
+    assert set(json.loads(dumped)) == {"task_id", "asserts", "plus", "image"}
+
+
+@pytest.mark.parametrize("answer", [correct, returns_none], ids=["solved", "not solved"])
+def test_a_saved_result_can_be_loaded_again(answer) -> None:
+    result = harness.run_suites(CODE, RECORD, ScriptedSandbox(answer), LIMITS)
+
+    loaded = harness.HiddenTestResult.model_validate_json(result.model_dump_json())
+
+    assert loaded == result
+    assert loaded.solved is result.solved
 
 
 # --- Criterion: on made-up records, a correct solution passes and the rest fail ---
