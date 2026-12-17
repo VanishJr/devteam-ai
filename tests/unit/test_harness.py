@@ -367,23 +367,54 @@ SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src" / "devteam"
 HIDDEN_STORE = SOURCE_ROOT / "scoring" / "hidden_store.py"
 
 
+def is_text(node: ast.AST, *values: str) -> bool:
+    """True if `node` is a string constant with one of `values`."""
+    return isinstance(node, ast.Constant) and node.value in values
+
+
 def resolves_the_hidden_folder(source: str) -> list[str]:
     """Lines that resolve the hidden folder themselves instead of asking hidden_store.
 
-    That is: the settings class, its field `hidden_data_dir` read as an attribute, or the
-    default path. Calling the function `hidden_data_dir()` is asking hidden_store.
+    That is: the settings class, its field `hidden_data_dir` read as an attribute, the name
+    of its variable, or the default path, whole or joined from its parts. Calling the
+    function `hidden_data_dir()` is asking hidden_store, also as
+    `hidden_store.hidden_data_dir()`. Docstrings may name the folder.
     """
+    nodes = list(ast.walk(ast.parse(source)))
+    # A string that is a statement of its own is a docstring: it does nothing.
+    docstrings = {id(node.value) for node in nodes if isinstance(node, ast.Expr)}
+    asking = {
+        id(node.func)
+        for node in nodes
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "hidden_store"
+    }
     found = []
-    for node in ast.walk(ast.parse(source)):
+    for node in nodes:
         if isinstance(node, ast.Name) and node.id == "HiddenDataSettings":
             found.append(f"line {node.lineno}: HiddenDataSettings")
         elif isinstance(node, ast.alias) and node.name == "HiddenDataSettings":
             found.append("import of HiddenDataSettings")
+        elif isinstance(node, ast.Attribute) and node.attr == "HiddenDataSettings":
+            found.append(f"line {node.lineno}: .HiddenDataSettings")
         elif isinstance(node, ast.Attribute) and node.attr == "hidden_data_dir":
-            found.append(f"line {node.lineno}: .hidden_data_dir")
+            if id(node) not in asking:
+                found.append(f"line {node.lineno}: .hidden_data_dir")
+        elif is_text(node, "DEVTEAM_HIDDEN_DATA_DIR"):
+            found.append(f"line {node.lineno}: the variable of the folder")
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if "data/hidden" in node.value.replace("\\", "/"):
+            if id(node) not in docstrings and "data/hidden" in node.value.replace("\\", "/"):
                 found.append(f"line {node.lineno}: the default path")
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):  # ... / "hidden"
+            if is_text(node.right, "hidden"):
+                found.append(f"line {node.lineno}: the default path in parts")
+        elif isinstance(node, ast.Call):  # Path("data", "hidden"), folder.joinpath("hidden")
+            function = getattr(node.func, "attr", getattr(node.func, "id", None))
+            joins = function in ("Path", "join", "joinpath")
+            if joins and any(is_text(argument, "hidden") for argument in node.args):
+                found.append(f"line {node.lineno}: the default path in parts")
     return found
 
 
@@ -405,13 +436,29 @@ def test_only_hidden_store_resolves_the_hidden_folder() -> None:
         "from devteam.scoring.hidden_store import HiddenDataSettings",
         "folder = settings.hidden_data_dir",
         "folder = Path('data/hidden')",
+        "folder = REPO_ROOT / 'data' / 'hidden'",
+        "folder = Path('data', 'hidden')",
+        "folder = os.environ['DEVTEAM_HIDDEN_DATA_DIR']",
+        "folder = os.path.join(DATA, 'hidden')",
+        "folder = DATA.joinpath('hidden')",
+        "folder = hidden_store.HiddenDataSettings().hidden_data_dir",
+        "settings = hidden_store.HiddenDataSettings().model_dump()",
     ],
 )
 def test_the_folder_check_finds_each_way_of_resolving_it(source) -> None:
     assert resolves_the_hidden_folder(source) != []
 
 
-def test_the_folder_check_lets_a_call_of_hidden_data_dir_through() -> None:
-    source = "from devteam.scoring.hidden_store import hidden_data_dir\nfolder = hidden_data_dir()"
-
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from devteam.scoring.hidden_store import hidden_data_dir\nfolder = hidden_data_dir()",
+        "from devteam.scoring import hidden_store\nfolder = hidden_store.hidden_data_dir()",
+        'def scores():\n    """Never reads data/hidden itself."""',
+        "message = 'Set DEVTEAM_HIDDEN_DATA_DIR to a folder under data/.'",
+        "count = counts.get('hidden')",
+    ],
+    ids=["function", "function of the module", "docstring", "text of a message", "other word"],
+)
+def test_the_folder_check_lets_other_code_through(source) -> None:
     assert resolves_the_hidden_folder(source) == []
