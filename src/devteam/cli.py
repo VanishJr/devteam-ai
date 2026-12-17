@@ -76,7 +76,9 @@ def cmd_data_freeze(args: argparse.Namespace) -> int:
 
 def cmd_preflight(args: argparse.Namespace) -> int:
     """Check every reference solution against its hidden tests."""
-    return _not_implemented("preflight", "B-08")
+    from devteam.scoring import preflight
+
+    return preflight.main(jobs=args.jobs, task_ids=args.tasks)
 
 
 def cmd_score(args: argparse.Namespace) -> int:
@@ -87,6 +89,17 @@ def cmd_score(args: argparse.Namespace) -> int:
 def cmd_report(args: argparse.Namespace) -> int:
     """Print pass rate, tokens and USD per variant for a scored sweep."""
     return _not_implemented("report", "B-18")
+
+
+def _positive_int(text: str) -> int:
+    """Parse a whole number from 1 up, for options such as `--jobs`."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be 1 or more, got {value}")
+    return value
 
 
 def _register(
@@ -136,7 +149,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _register(data_commands, "freeze", cmd_data_freeze, "freeze the task lists")
 
-    _register(commands, "preflight", cmd_preflight, "check the reference solutions")
+    preflight = _register(commands, "preflight", cmd_preflight, "check the reference solutions")
+    preflight.add_argument(
+        "--jobs",
+        type=_positive_int,
+        default=None,
+        help="tasks checked at the same time (default: DEVTEAM_SWEEP_CONCURRENCY)",
+    )
+    preflight.add_argument(
+        "--tasks",
+        type=_positive_int,
+        nargs="+",
+        default=None,
+        metavar="TASK_ID",
+        help="check only these tasks; prints the result and writes nothing",
+    )
     _register(commands, "score", cmd_score, "score saved revisions on hidden tests")
     _register(commands, "report", cmd_report, "print the metrics of a scored sweep")
     return parser
