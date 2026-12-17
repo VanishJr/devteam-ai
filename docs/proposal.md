@@ -599,16 +599,16 @@ ready by 3 January. The week after that is a buffer.
 
 | Release | Date | Content | Reproducible evidence |
 |---|---|---|---|
-| v0.1 feasibility and baseline | 2026-12-13 | Data download and split, Docker sandbox, hidden-test harness, reference check, frozen task lists, LLM gateway with budget, event log, the one-shot baseline, scorer, pilot, a first dashboard page | One command runs the one-shot baseline on five dev tasks and prints scores |
+| v0.1 feasibility and baseline | 2026-12-22 | Data download and split, Docker sandbox, hidden-test harness, reference check, frozen task lists, LLM gateway with budget, event log, the one-shot baseline, scorer, pilot, a first dashboard page | One command runs the one-shot baseline on five dev tasks and prints scores |
 | v0.2 integrated workflow | 2026-12-27 | The loop with all four iterative variants, resume, replay and retry, the dashboard with history, diffs, approval and export, leak audit, dress rehearsal, frozen protocol | Journeys J1 to J5 pass; the dress-rehearsal report can be regenerated |
 | v1.0 tested product and evidence | 2027-01-03 | Official sweep with ablations, usability review, evaluation report, final README | The report can be regenerated from the stored logs and scores |
 
 | Week | Focus |
 |---|---|
-| Nov 30 to Dec 6 | Proposal agreed and committed, CI, settings, data download and split, sandbox, hidden-test harness |
-| Dec 7 to 13 | Reference check and frozen task lists, engine core, gateway, ledger, logs, one-shot baseline, pilot, first dashboard page, **v0.1** |
-| Dec 14 to 20 | Loop and the four iterative variants, prompt development on the dev set, resume, replay and retry, dashboard: intake, timeline, revisions and diffs |
-| Dec 21 to 27 | Dashboard: review, approval, export; leak audit; journey tests; dress rehearsal; protocol frozen; **v0.2** |
+| Nov 30 to Dec 6 | Proposal agreed and committed, CI, settings, data download and split, sandbox |
+| Dec 7 to 13 | Engine core, gateway, ledger, logs |
+| Dec 14 to 20 | Hidden-test harness, reference check and frozen task lists, one-shot baseline, scorer, first dashboard page |
+| Dec 21 to 27 | Pilot, **v0.1** (Dec 22); loop and the four iterative variants, prompt development on the dev set, resume, replay and retry; dashboard: intake, timeline, revisions and diffs, review, approval, export; leak audit; journey tests; dress rehearsal; protocol frozen; **v0.2** |
 | Dec 28 to Jan 3 | Official sweep, scoring, analysis, evaluation report; usability sessions (participants are recruited in early December) and fixes; final README; **v1.0** |
 | Jan 4 to 10 | Buffer: extension set, remaining fixes, a rehearsal in which each member explains every part |
 
