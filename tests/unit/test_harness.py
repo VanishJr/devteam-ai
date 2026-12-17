@@ -216,6 +216,18 @@ def test_a_record_whose_plus_script_holds_no_code_is_refused(hidden_folder, scri
         harness.run_hidden_tests(CODE, 7, ScriptedSandbox(correct), LIMITS)
 
 
+def test_an_unknown_key_of_a_record_is_not_quoted(hidden_folder) -> None:
+    # In a damaged file, the name of a key can be hidden text too.
+    damaged = json.loads(RECORD.model_dump_json()) | {RECORD.asserts[0]: True}
+    (hidden_folder / "7.json").write_text(json.dumps(damaged), encoding="utf-8")
+
+    with pytest.raises(HiddenDataError) as error:
+        harness.run_hidden_tests(CODE, 7, ScriptedSandbox(correct), LIMITS)
+
+    assert "check the fields ['(unknown field)']" in str(error.value)
+    assert RECORD.asserts[0] not in str(error.value)
+
+
 @pytest.mark.parametrize("task_id", [True, 0, -3, "7", "../public/7", 7.0])
 def test_a_task_id_must_be_a_whole_number_from_1_up(hidden_folder, task_id) -> None:
     with pytest.raises(HiddenDataError, match="whole number"):

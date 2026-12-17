@@ -79,6 +79,18 @@ def hidden_data_dir() -> Path:
     return HiddenDataSettings().hidden_data_dir
 
 
+def _field_name(location: tuple[int | str, ...]) -> str:
+    """Name the place of a validation error, without any text from the file.
+
+    An unknown key comes from the file, so its name is not repeated.
+    """
+    if not location:
+        return "(whole record)"
+    if location[0] not in HiddenRecord.model_fields:
+        return "(unknown field)"
+    return ".".join(map(str, location))
+
+
 def load_hidden_record(task_id: int) -> HiddenRecord:
     """Return the hidden record of one task from the hidden data folder.
 
@@ -103,9 +115,7 @@ def load_hidden_record(task_id: int) -> HiddenRecord:
         record = HiddenRecord.model_validate_json(text)
     except ValidationError as error:
         # pydantic's message quotes the input, which holds hidden tests. Name the fields only.
-        fields = sorted(
-            {".".join(map(str, item["loc"])) or "(whole record)" for item in error.errors()}
-        )
+        fields = sorted({_field_name(item["loc"]) for item in error.errors()})
         raise HiddenDataError(
             f"{path.name} in {path.parent} is not a valid hidden record; check the fields {fields}"
         ) from None
