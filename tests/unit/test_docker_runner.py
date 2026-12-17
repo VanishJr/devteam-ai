@@ -8,6 +8,7 @@ where `execute` itself is tested, Docker's answers are scripted (`ScriptedDocker
 import ast
 import inspect
 import io
+import json
 import subprocess
 
 import pytest
@@ -61,7 +62,7 @@ class FinishedProcess:
 
     def __init__(self) -> None:
         self.stdin = io.BytesIO()
-        self.stdout = io.BytesIO(b'{"event": "loaded"}\n{"event": "done"}\n')
+        self.stdout = io.BytesIO(b'{"event": "started"}\n{"event": "loaded"}\n{"event": "done"}\n')
         self.stderr = io.BytesIO()
         self.killed = False
 
@@ -357,6 +358,69 @@ def test_a_container_that_docker_never_created_is_not_reported_as_left(rm) -> No
 
     assert "removed" not in str(raised.value)
     assert not getattr(raised.value, "__notes__", [])
+
+
+@pytest.mark.parametrize(
+    ("stderr", "state", "words"),
+    [
+        (b"docker: failed to create task", {"Status": "created"}, "docker: failed to create task"),
+        (b"exec python failed", {"Status": "exited"}, "exec python failed"),
+        (b"", {"Status": "exited"}, "the runner reported no start; .* build the image again"),
+    ],
+    ids=["container not started", "program not started", "no message"],
+)
+def test_an_execution_whose_runner_never_started_gives_no_report(stderr, state, words) -> None:
+    # The code did not run, so this must not count as a failure of the code.
+    docker = ScriptedDocker(inspect=(0, json.dumps({"ExitCode": 127} | state), ""))
+    docker.process.stdout = io.BytesIO()
+    docker.process.stderr = io.BytesIO(stderr)
+
+    with pytest.raises(SandboxUnavailable, match=f"could not start the sandbox: {words}"):
+        docker.execute("", TESTS, SandboxLimits())
+
+    assert ("rm", "--force", docker.container_name()) in docker.calls
+
+
+def test_a_time_limit_that_passes_before_the_runner_starts_is_no_result(monkeypatch) -> None:
+    docker = ScriptedDocker(kill=(0, "", ""))
+    docker.process.stdout = io.BytesIO()
+    waits = iter([subprocess.TimeoutExpired("docker", 10), 0])
+
+    def wait(timeout: float | None = None) -> int:
+        answer = next(waits, 0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(docker.process, "wait", wait)
+
+    with pytest.raises(SandboxUnavailable, match="limit of 10 s passed before the runner started"):
+        docker.execute("", TESTS, SandboxLimits())
+
+
+def test_an_error_while_reading_the_events_keeps_the_removal_warning(monkeypatch) -> None:
+    def fail(stream: bytes) -> list[dict]:
+        raise RuntimeError("cannot read the events")
+
+    monkeypatch.setattr(docker_runner, "parse_events", fail)
+    docker = ScriptedDocker(**REMOVAL_FAILS)
+
+    with pytest.raises(RuntimeError, match="cannot read the events") as raised:
+        docker.execute("", TESTS, SandboxLimits())
+
+    assert any(docker.container_name() in note for note in raised.value.__notes__)
+
+
+def test_code_that_ends_the_process_while_loading_is_still_a_result() -> None:
+    # The runner had started, so the early end comes from the code.
+    docker = ScriptedDocker()
+    docker.process.stdout = io.BytesIO(b'{"event": "started"}\n')
+
+    report = docker.execute("", TESTS, SandboxLimits())
+
+    assert report.end_reason == "crashed"
+    assert report.load_error is not None
+    assert outcomes(report) == ["not_run", "not_run", "not_run"]
 
 
 def test_when_docker_stops_answering_the_start_error_carries_the_removal_warning() -> None:

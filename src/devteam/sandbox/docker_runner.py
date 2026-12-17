@@ -10,18 +10,21 @@ How one execution works:
 
 1. `docker run` starts a new container from the sandbox image (folder `image/`) with every
    limit as a flag, and the code and tests are sent to its runner on stdin.
-2. The runner prints one JSON line per event: loaded, one result per finished test, done.
+2. The runner prints one JSON line per event: started, loaded, one result per finished
+   test, done.
 3. The host waits at most `timeout_s`, then kills the container. It also kills it when the
    event stream grows far beyond the output limit.
 4. `docker inspect` tells whether the kernel stopped it for memory; then the container is
    removed, whatever happened, also after an error or Ctrl-C. If Docker cannot confirm
    the removal, the execution raises SandboxUnavailable instead of returning a report;
    after another error, that error is raised with a note that says so.
-5. `build_report` turns the events and the way the execution ended into an
+5. Without the event `started` the code never ran: Docker or the image failed, or the host
+   was too slow. That is no result of the code, so it raises SandboxUnavailable too.
+6. `build_report` turns the events and the way the execution ended into an
    ExecutionReport: one result per test, in order. Text from the container is made
    safe to save first.
 
-The image is built with `docker build --tag devteam-sandbox:2 src/devteam/sandbox/image`.
+The image is built with `docker build --tag devteam-sandbox:3 src/devteam/sandbox/image`.
 
 Requirements (docs/requirements.md): N1, N2, E4.
 """
@@ -39,7 +42,7 @@ from devteam.domain.models import EndReason, ExecutionReport, TestCase, TestResu
 from devteam.sandbox.base import SandboxLimits
 
 IMAGE_DIR = Path(__file__).parent / "image"  # Dockerfile and runner.py
-DEFAULT_IMAGE = "devteam-sandbox:2"  # raise the number when the image changes
+DEFAULT_IMAGE = "devteam-sandbox:3"  # raise the number when the image changes
 CONTAINER_LABEL = "devteam.sandbox"  # every sandbox container carries it, for cleanup checks
 SANDBOX_USER = "10001:10001"  # the non-root user created in the Dockerfile
 DOCKER_CALL_TIMEOUT_S = 30  # for docker kill, inspect, rm and image inspect
@@ -289,7 +292,8 @@ class DockerSandbox:
         """Load `code` in a new container, run `tests` in order and report each result.
 
         Raises ValueError when two tests share a test_id, and SandboxUnavailable when
-        Docker or the image cannot be used or the container may not have been removed.
+        Docker or the image cannot be used, the runner did not start or the container may
+        not have been removed.
         """
         tests = list(tests)
         _check_unique_test_ids(tests)
@@ -331,6 +335,8 @@ class DockerSandbox:
             stream.join(DOCKER_CALL_TIMEOUT_S)
             errors.join(DOCKER_CALL_TIMEOUT_S)
             state = self._container_state(name)
+            events = parse_events(bytes(stream.data))
+            kinds = {event.get("event") for event in events}
         except BaseException as error:
             # Ctrl-C, a thread that cannot start, anything else: the container must not
             # outlive this call, and the error raised stays the original one.
@@ -345,8 +351,17 @@ class DockerSandbox:
         except BaseException as error:  # Ctrl-C while `docker rm` runs
             error.add_note(_removal_unconfirmed(name, "the removal was interrupted"))
             raise
-        if state is None:  # the container was never created, or Docker stopped answering
+        # No state: the container was never created, or Docker stopped answering.
+        if state is None or "started" not in kinds:
             message = errors.data.decode("utf-8", "replace").strip()
+            if not message and state is None:
+                message = "docker did not report the state of the container"
+            elif not message and timed_out:
+                message = (
+                    f"the time limit of {limits.timeout_s:g} s passed before the runner started"
+                )
+            elif not message:
+                message = "the runner reported no start; if the image is old, build the image again"
             unavailable = SandboxUnavailable(f"docker could not start the sandbox: {message}")
             if problem is not None:
                 unavailable.add_note(problem)
@@ -354,8 +369,6 @@ class DockerSandbox:
         if problem is not None:
             raise SandboxUnavailable(problem)
 
-        events = parse_events(bytes(stream.data))
-        kinds = {event.get("event") for event in events}
         end_reason: EndReason
         if stream.overflowed or "output_limit" in kinds:
             end_reason = "output_limit"
@@ -378,7 +391,7 @@ class DockerSandbox:
         )
 
     def image_ref(self) -> str:
-        """Return the image tag with its ID, for example `devteam-sandbox:2@sha256:...`."""
+        """Return the image tag with its ID, for example `devteam-sandbox:3@sha256:...`."""
         if self._image_ref is None:
             result = self._docker("image", "inspect", "--format", "{{.Id}}", self.image)
             if result is None or result.returncode != 0:

@@ -196,6 +196,14 @@ def test_a_test_with_an_expected_final_line_passes_only_if_the_output_ends_with_
     assert outcomes(report) == {"ends": "pass", "missing": "fail"}
 
 
+def test_code_that_ends_the_process_while_loading_is_a_result_of_the_code(sandbox) -> None:
+    report = sandbox.execute("import os\nos._exit(0)", [case("t1", "pass")], FAST)
+
+    assert report.end_reason == "crashed"
+    assert report.load_error is not None
+    assert outcomes(report) == {"t1": "not_run"}
+
+
 def test_code_that_exits_early_is_a_crash_not_a_pass(sandbox) -> None:
     tests = [case("exits", "import os\nos._exit(0)"), case("later", "pass")]
 
@@ -406,3 +414,14 @@ def test_output_beyond_1_mb_is_cut_and_flagged(sandbox) -> None:
 def test_a_missing_image_is_a_setup_error(sandbox) -> None:
     with pytest.raises(SandboxUnavailable, match="docker build"):
         TrackedDockerSandbox(image="devteam-sandbox:does-not-exist").execute("", [], FAST)
+
+
+def test_a_container_that_cannot_start_is_a_setup_error(sandbox) -> None:
+    class MissingProgram(TrackedDockerSandbox):
+        """Asks for a program that the image does not have, so the runner never starts."""
+
+        def _start(self, command: list[str]) -> subprocess.Popen[bytes]:
+            return super()._start([*command[:-1], "--entrypoint=/missing", command[-1]])
+
+    with pytest.raises(SandboxUnavailable, match="could not start the sandbox.*/missing"):
+        MissingProgram().execute(ADD, [case("t1", "assert add(1, 2) == 3")], FAST)
