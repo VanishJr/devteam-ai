@@ -7,11 +7,13 @@ contain it. It also defines the hidden record: the format that `devteam data spl
 
 One file per task, `<task_id>.json`, plus `excluded.json` with the tasks that the split
 left out and why. `hidden_data_dir` resolves the folder and `load_hidden_record` reads one
-record; no other module resolves the folder (backlog B-07).
+record; no other module resolves the folder (backlog B-07). `hidden_task_ids` and
+`split_excluded_task_ids` list the pool for the reference check (backlog B-08).
 
 Requirements (docs/requirements.md): N4.
 """
 
+import json
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator
@@ -122,3 +124,60 @@ def load_hidden_record(task_id: int) -> HiddenRecord:
     if record.task_id != task_id:
         raise HiddenDataError(f"{path.name} holds task {record.task_id}, not task {task_id}")
     return record
+
+
+def hidden_task_ids() -> list[int]:
+    """Return the IDs of the tasks that have a hidden record, sorted. Reads file names only.
+
+    Only names that `devteam data split` writes count: `<task_id>.json` with a task ID from
+    1 up in ASCII digits and no leading zero. `excluded.json` and any other file are not
+    records.
+    """
+    folder = hidden_data_dir()
+    if not folder.is_dir():
+        raise HiddenDataError(
+            f"there is no hidden data folder {folder}. Run `uv run devteam data fetch` and "
+            "`uv run devteam data split` first."
+        )
+    task_ids = []
+    for path in folder.iterdir():
+        stem = path.stem
+        if (
+            path.suffix == ".json"
+            and stem.isascii()
+            and stem.isdigit()
+            and not stem.startswith("0")
+            and path.is_file()
+        ):
+            task_ids.append(int(stem))
+    return sorted(task_ids)
+
+
+def split_excluded_task_ids() -> list[int]:
+    """Return the IDs of the pool tasks that the split left out (`excluded.json`), sorted.
+
+    Their reasons are not returned: callers need the IDs only. No file means that the
+    split excluded nothing. A file that is not a list of records with a whole-number
+    `task_id` from 1 up raises HiddenDataError, without quoting the file.
+    """
+    path = hidden_data_dir() / EXCLUDED_FILE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    except UnicodeDecodeError:
+        raise HiddenDataError(f"{path.name} in {path.parent} is not UTF-8 text") from None
+    try:
+        items = json.loads(text)
+    except ValueError:
+        raise HiddenDataError(f"{path.name} in {path.parent} is not valid JSON") from None
+    task_ids = []
+    for item in items if isinstance(items, list) else [None]:
+        task_id = item.get("task_id") if isinstance(item, dict) else None
+        if type(task_id) is not int or task_id < 1:
+            raise HiddenDataError(
+                f"{path.name} in {path.parent} must be a list of records, each with a "
+                "task_id from 1 up"
+            )
+        task_ids.append(task_id)
+    return sorted(set(task_ids))
