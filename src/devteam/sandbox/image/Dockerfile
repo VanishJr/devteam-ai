@@ -1,7 +1,7 @@
 # Sandbox image for generated code and tests (backlog B-06). See README.md in this folder.
 #
 # Build it from the repository root:
-#   docker build --tag devteam-sandbox:1 src/devteam/sandbox/image
+#   docker build --tag devteam-sandbox:2 src/devteam/sandbox/image
 #
 # The base image is pinned by digest and numpy by version, so that code runs in the same
 # environment on every machine and in CI. Change the tag in docker_runner.py

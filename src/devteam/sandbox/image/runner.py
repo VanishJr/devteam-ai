@@ -6,8 +6,9 @@ one JSON object on stdin:
     {"code": "...", "tests": [{"test_id": "...", "source": "...",
      "expect_final_line": null}], "output_limit_bytes": 1048576}
 
-The runner loads the code once, then runs each test in order on a copy of the code's
-namespace. It writes one JSON line per event to its original stdout:
+The runner loads the code once, as the module `solution`, then runs each test in order in a
+copy of that module: names that a test sets reach neither the code nor another test. It
+writes one JSON line per event to its original stdout:
 
     {"event": "loaded"}                      or {"event": "load_error", "message": "..."}
     {"event": "result", "test_id": "...", "outcome": "pass" | "fail" | "error",
@@ -35,6 +36,7 @@ import os
 import sys
 import time
 import traceback
+import types
 
 # The same value as MAX_MESSAGE_CHARS in devteam.domain.models, which this file cannot
 # import: only runner.py is copied into the image. A unit test keeps the two equal.
@@ -119,7 +121,12 @@ def ends_with_line(text: str, line: str) -> bool:
 def run(request: dict, emit) -> None:
     """Load the code, run every test and report each event through `emit`."""
     budget = OutputBudget(request["output_limit_bytes"])
-    namespace = {"__name__": "solution", "__builtins__": builtins}
+    # A real module, registered as an import would do it: the standard library looks up the
+    # module of a class by its name, for example for a dataclass with string annotations.
+    module = types.ModuleType("solution")
+    sys.modules["solution"] = module
+    namespace = module.__dict__
+    namespace["__builtins__"] = builtins
 
     sys.stdout = CapturedOutput(budget)  # what loading prints is counted, not reported
     try:
@@ -139,9 +146,13 @@ def run(request: dict, emit) -> None:
         output = CapturedOutput(budget)
         sys.stdout = output
         outcome, message, limit_passed = "pass", "", False
+        # `import solution` in a test finds the copy too, not the code itself.
+        test_module = types.ModuleType("solution")
+        test_module.__dict__.update(namespace)
+        sys.modules["solution"] = test_module
         started = time.perf_counter()
         try:
-            exec(compile(test["source"], filename, "exec"), dict(namespace))  # noqa: S102
+            exec(compile(test["source"], filename, "exec"), test_module.__dict__)  # noqa: S102
         except OutputLimitExceeded as error:
             outcome, message, limit_passed = "error", f"OutputLimitExceeded: {error}", True
         except AssertionError as error:

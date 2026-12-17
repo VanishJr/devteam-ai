@@ -140,6 +140,49 @@ def test_code_that_does_not_load_is_reported_and_no_test_runs(sandbox) -> None:
     assert outcomes(report) == {"t1": "not_run", "t2": "not_run"}
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n"
+        "@dataclass\n"
+        "class Point:\n"
+        "    x: int\n",
+        "from dataclasses import dataclass\n"
+        "@dataclass\n"
+        "class Point:\n"
+        "    x: int\n"
+        "    next: 'Point | None' = None\n",
+    ],
+    ids=["future annotations", "quoted annotation"],
+)
+def test_code_with_a_dataclass_loads_as_it_does_in_a_module(sandbox, code) -> None:
+    # dataclasses looks up the module of a class whose annotations are strings.
+    tests = [
+        case("uses it", "assert Point(2).x == 2"),
+        case("finds the module", "import sys\nassert sys.modules[Point.__module__].Point is Point"),
+    ]
+
+    report = sandbox.execute(code, tests, FAST)
+
+    assert report.load_error is None
+    assert outcomes(report) == {"uses it": "pass", "finds the module": "pass"}
+
+
+def test_names_of_a_test_do_not_reach_the_next_test_or_the_code(sandbox) -> None:
+    code = "limit = 1\ndef read():\n    return limit\n"
+    tests = [
+        case("changes", "limit = 2\nextra = 3\nassert read() == 1"),
+        case("imports", "import solution\nsolution.limit = 2\nsolution.extra = 3"),
+        case("later", "assert (read(), limit) == (1, 1)\nassert 'extra' not in globals()"),
+        case("imports later", "import solution\nassert solution.limit == 1"),
+    ]
+
+    report = sandbox.execute(code, tests, FAST)
+
+    assert set(outcomes(report).values()) == {"pass"}
+
+
 def test_a_test_with_an_expected_final_line_passes_only_if_the_output_ends_with_it(
     sandbox,
 ) -> None:
