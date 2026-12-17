@@ -130,7 +130,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-06 · Sandbox image and Docker runner · P0
 
-**Owner:** Artur · **Issue:** #6 · **PR:** #66, #80 · **Closed:** 2026-12-14 · **Done by:** Artur (sandbox image, in-container runner, Docker runner and its limit tests), Ivan (review fixes: savable report text, container removal on every path, message cut in the runner, duplicate test IDs; code loaded as a module, failed starts told apart from failed code)
+**Owner:** Artur · **Issue:** #6 · **PR:** #66, #80, #81 · **Closed:** 2026-12-14 · **Done by:** Artur (sandbox image, in-container runner, Docker runner and its limit tests), Ivan (review fixes: savable report text, container removal on every path, message cut in the runner, duplicate test IDs; code loaded as a module, failed starts told apart from failed code, memory kills recognised without Docker's mark)
 
 **Why:** generated code must be isolated and limited. This is the main technical risk.
 
