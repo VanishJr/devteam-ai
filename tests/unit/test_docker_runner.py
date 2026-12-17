@@ -411,6 +411,62 @@ def test_an_error_while_reading_the_events_keeps_the_removal_warning(monkeypatch
     assert any(docker.container_name() in note for note in raised.value.__notes__)
 
 
+@pytest.mark.parametrize(
+    ("exit_code", "oom_killed", "end_reason"),
+    [
+        (137, True, "out_of_memory"),
+        (137, False, "out_of_memory"),
+        (139, False, "crashed"),
+        (0, False, "crashed"),
+    ],
+    ids=["killed, marked by Docker", "killed, not marked", "segmentation fault", "early exit"],
+)
+def test_a_kill_that_the_host_did_not_send_is_the_memory_limit(
+    exit_code, oom_killed, end_reason
+) -> None:
+    # Docker learns about the memory limit in an event of its own, which can come too late.
+    state = {"Status": "exited", "ExitCode": exit_code, "OOMKilled": oom_killed}
+    docker = ScriptedDocker(inspect=(0, json.dumps(state), ""))
+    docker.process.stdout = io.BytesIO(b'{"event": "started"}\n{"event": "loaded"}\n')
+
+    report = docker.execute("", TESTS, SandboxLimits())
+
+    assert report.end_reason == end_reason
+    assert outcomes(report) == ["error", "not_run", "not_run"]
+
+
+def test_a_kill_for_too_much_output_stays_the_output_limit() -> None:
+    state = {"Status": "exited", "ExitCode": 137, "OOMKilled": False}
+    docker = ScriptedDocker(inspect=(0, json.dumps(state), ""), kill=(0, "", ""))
+    limit = docker_runner.STREAM_FACTOR * 1024 * 1024 + docker_runner.STREAM_EXTRA_BYTES
+    events = b'{"event": "started"}\n{"event": "loaded"}\n'
+    docker.process.stdout = io.BytesIO(events + b"x" * limit)
+
+    report = docker.execute("", TESTS, SandboxLimits(output_mb=1))
+
+    assert ("kill", docker.container_name()) in docker.calls
+    assert report.end_reason == "output_limit"
+
+
+def test_a_kill_at_the_time_limit_stays_a_timeout(monkeypatch) -> None:
+    state = {"Status": "exited", "ExitCode": 137, "OOMKilled": False}
+    docker = ScriptedDocker(inspect=(0, json.dumps(state), ""), kill=(0, "", ""))
+    docker.process.stdout = io.BytesIO(b'{"event": "started"}\n{"event": "loaded"}\n')
+    waits = iter([subprocess.TimeoutExpired("docker", 10)])
+
+    def wait(timeout: float | None = None) -> int:
+        for error in waits:
+            raise error
+        return 137
+
+    monkeypatch.setattr(docker.process, "wait", wait)
+
+    report = docker.execute("", TESTS, SandboxLimits())
+
+    assert report.end_reason == "timeout"
+    assert outcomes(report) == ["timeout", "not_run", "not_run"]
+
+
 def test_code_that_ends_the_process_while_loading_is_still_a_result() -> None:
     # The runner had started, so the early end comes from the code.
     docker = ScriptedDocker()
