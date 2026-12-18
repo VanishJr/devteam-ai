@@ -178,7 +178,7 @@ anything depends on it.
 
 ### B-08 · Reference check for every pool task · P0
 
-**Owner:** Artur · **Issue:** #8 · **PR:** #84 · **Closed:** – · **Done by:** Artur (reference check, pool listing, `devteam preflight`)
+**Owner:** Artur · **Issue:** #8 · **PR:** #84 · **Closed:** – · **Done by:** Artur (reference check, pool listing, `devteam preflight`), Ivan (run on the real data, review fix: timeout reason code)
 
 **Why:** a task whose own reference solution fails in our sandbox would be failed by every variant
 or flip between runs. We must find such tasks before the lists are frozen, not after.
