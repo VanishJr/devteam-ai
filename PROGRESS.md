@@ -19,6 +19,75 @@ goes into a new entry.
 
 ---
 
+## 2026-12-18: Reference check on the real data
+
+**Members:** Artur Yurchenko built the reference check (B-08). Ivan Logutov ran it on the real
+data, reviewed it and fixed the reason code for timeouts.
+
+**Completed:**
+- B-08 (#84): `devteam preflight` runs the MBPP+ reference solution of every pool task three
+  times against both hidden suites in the Docker sandbox, and runs a function that returns `None`
+  against each suite once. It writes the eligible IDs and the excluded IDs with reason codes to
+  `var/preflight/` (gitignored), never test text. With `--tasks` it checks only the given tasks
+  and writes nothing.
+
+**Experiments and results:**
+- The check ran twice on the real data: on 2026-12-17 on the first version of #84, and on
+  2026-12-18 with the timeout fix. Each time: 3 reference runs and 1 run of the `None` function
+  per task, a scoring time limit of 60 s, at most 20 s per suite, 4 tasks at a time. The first
+  check took about 5 minutes together with the data download, the split and the image build
+  before it; the second about 5 minutes. Both checks gave the same lists. No model call.
+- Before the first check, Ivan ran `devteam data fetch` and `devteam data split` in his clone of
+  the repository. It was the first split in this clone. The check's result, which the freeze
+  reads, and the scoring and leak audit of later sweeps rest on these hidden records and their
+  markers. A second split would replace the markers (entry of 2026-12-14).
+- Pool: 378 tasks. Eligible: 373. Excluded: 5.
+  - `reference_fails_plus`, 2 tasks (255, 590): the reference fails the MBPP+ script in all
+    three runs.
+  - `none_passes_plus`, 3 tasks (737, 787, 794): a function that returns `None` passes the MBPP+
+    script as we run it, so the script does not tell right from wrong code. Whether the script
+    or our harness causes this is checked before the freeze (see Next).
+- In the second check, which reports a timeout as `reference_too_slow`, no reference suite of
+  any task reached the time limit.
+- Eligible tasks by ID range: 7 in 1 to 10, 223 in 11 to 510, 143 in 511 to 974. B-09 needs 100
+  held-out tasks from 11 to 510 and 30 dev tasks from 511 to 974. IDs 1 to 10 are not used, so
+  the extension list would hold 236 tasks (373 - 7 - 100 - 30; protocol: at most 241).
+
+**Design changes:**
+- If the scoring time limit (60 s) stops a suite of a reference run, the task now gets the
+  reason code `reference_too_slow`, before the pass and fail checks. Before, it counted as a
+  failure, so a reference that never finished was reported as failing and one that timed out
+  once as flaky. Which tasks are eligible does not change, only the reason code. A suite that
+  finished but took more than 20 s is still checked after pass and fail.
+- A task is excluded if a function that returns `None` passes one of its suites
+  (`none_passes_asserts`, `none_passes_plus`). This is how we read the B-08 criterion "a
+  function that returns `None` fails every pool task": it holds for all 373 eligible tasks. It
+  does not hold for 737, 787 and 794, which are excluded. For 255 and 590 the result does not
+  show it, because the failing reference is reported first; they are excluded anyway. The
+  definition of "eligible" in protocol section 2 and proposal section 5 does not have this rule
+  yet and needs it before the protocol is tagged (see Next).
+
+**Obstacles and fixes:**
+- The check needs Docker and the hidden data, and CI has no hidden data. Artur had neither on
+  his computer, so Ivan ran it. The result is in Ivan's `var/preflight/`, which the freeze
+  reads, so Ivan also runs `devteam data freeze` for B-09. The result of the first check is kept
+  next to it in `var/preflight-first-check/`.
+- The Docker tests build the sandbox image under the same tag, so the two checks used two builds
+  of the same Dockerfile and runner: the first `devteam-sandbox:3@sha256:ee7bcf6c…`, the second
+  `devteam-sandbox:3@sha256:005d326a…`. The lists did not change.
+
+**Links:** pull request #84, issue #8. Branch commits of #84: 53aa047 (`feat: add reference
+check`), ba1dfef (first check) and c93bca1 (timeout fix, second check). "Rebase and merge" gives
+them new hashes on `main`.
+
+**Next:**
+- Before the freeze, a member looks at the MBPP+ scripts of tasks 737, 787 and 794 by hand. If
+  the scripts do not check the result, the tasks stay excluded. If our harness is at fault, we
+  fix it and run the check again before the freeze.
+- Add the `None` rule to the definition of "eligible" in protocol section 2 and proposal
+  section 5 before the protocol is tagged.
+- B-09: Artur writes the freeze, Ivan runs it on his computer.
+
 ## 2026-12-17: Run-time core, data download and sandbox
 
 This entry covers the development work merged from 2026-12-05 to 2026-12-17. The data split and
