@@ -194,7 +194,7 @@ class RequestPart(BaseModel):
 
 class LLMRequest(BaseModel):
     role: Literal["planner", "coder", "tester", "single"]
-    call_kind: Literal["plan", "code", "tests", "change_request", "dispute", "repair"]
+    call_kind: Literal["plan", "code", "tests", "change_request", "revise", "dispute", "repair"]
     prompt_version: str
     parts: list[RequestPart]
     output_schema: dict | None

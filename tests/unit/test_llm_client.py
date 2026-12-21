@@ -1,7 +1,7 @@
 """The LLM client types in `devteam.llm.client` validate and reject bad input."""
 
 import inspect
-from typing import get_type_hints
+from typing import get_args, get_type_hints
 
 import pytest
 from pydantic import ValidationError
@@ -13,6 +13,10 @@ from devteam.llm.client import (
     RequestPart,
     TokenUsage,
 )
+
+# The five templates of protocol section 3, the dispute step and the repair call
+# (docs/implementation-plan.md, section 4.4).
+CALL_KINDS = ["plan", "code", "tests", "change_request", "revise", "dispute", "repair"]
 
 
 def request(**changes: object) -> LLMRequest:
@@ -36,6 +40,15 @@ def test_llm_request_accepts_parts_tagged_by_origin() -> None:
 def test_request_part_rejects_an_unknown_origin() -> None:
     with pytest.raises(ValidationError):
         RequestPart(origin="hidden_test", text="assert add(1, 2) == 3")
+
+
+@pytest.mark.parametrize("call_kind", CALL_KINDS)
+def test_llm_request_accepts_every_call_kind_of_the_protocol(call_kind: str) -> None:
+    assert request(call_kind=call_kind).call_kind == call_kind
+
+
+def test_llm_request_has_no_call_kind_beyond_the_contract() -> None:
+    assert list(get_args(LLMRequest.model_fields["call_kind"].annotation)) == CALL_KINDS
 
 
 @pytest.mark.parametrize(
