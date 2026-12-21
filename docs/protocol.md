@@ -108,8 +108,9 @@ iteration. In code-in-view variants the same restricted prompt is used.
   returned with each response is stored, and a sweep must contain exactly one.
 - **Resume.** The ledger of a resumed run is rebuilt from the call log, so a resumed run gets no
   extra budget.
-- **Reuse.** A stored response is reused only for the same sweep, task, variant, repetition and
-  step number. Two repetitions with identical prompts make two provider calls.
+- **Reuse.** A stored response is reused only for the same sweep, task, variant, repetition,
+  start number and step number. Two repetitions with identical prompts make two provider calls.
+  The start number tells a voided run from the run that replaces it (section 10).
 
 ## 5. Calibration on the dev set
 
@@ -235,9 +236,10 @@ All of these except cost and stop reasons are computed on the scoring side.
 - **Order.** Variants are interleaved within each task and repetition, in a seeded random order.
 - **No human gate.** A benchmark run cannot take the "human requests changes" step.
 - **Infrastructure failures** are a provider outage that outlasts the gateway's retries, a Docker
-  daemon failure and a host crash. Such a run is voided and started again once. Voided runs stay
-  in the log and are counted per variant. Everything else is a result: malformed output, a timeout
-  of generated code, an exhausted budget, a refusal.
+  daemon failure and a host crash. Such a run is voided and started again once, with the next
+  start number: the new run reuses no response of the voided run and its budget begins at zero.
+  Voided runs stay in the log and are counted per variant. Everything else is a result: malformed
+  output, a timeout of generated code, an exhausted budget, a refusal.
 - **Scoring** runs on one machine, one execution at a time, twice. The two passes are compared and
   every difference is reported.
 - **Rerun rule.** After the tag, prompts and configuration never change. A harness bug that
