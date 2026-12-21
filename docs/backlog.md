@@ -197,7 +197,7 @@ or flip between runs. We must find such tasks before the lists are frozen, not a
 
 ### B-09 · Freeze the held-out, dev and extension lists · P0
 
-**Owner:** unassigned · **Issue:** #9 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Ivan · **Issue:** #9 · **PR:** #85 · **Closed:** – · **Done by:** Ivan (freeze command)
 
 **Why:** the task lists must be fixed before any prompt is written, or the results are not
 held-out.
