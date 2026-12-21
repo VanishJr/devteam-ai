@@ -21,6 +21,7 @@ Requirements (docs/requirements.md): N8, E1, E2, E3.
 import argparse
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from devteam import __version__
 
@@ -71,7 +72,9 @@ def cmd_data_split(args: argparse.Namespace) -> int:
 
 def cmd_data_freeze(args: argparse.Namespace) -> int:
     """Sample and freeze the held-out, dev and extension lists."""
-    return _not_implemented("data freeze", "B-09")
+    from devteam.benchmark import freeze
+
+    return freeze.main(folder=args.folder)
 
 
 def cmd_preflight(args: argparse.Namespace) -> int:
@@ -147,7 +150,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="replace the records of an earlier split; their markers are lost, so audit "
         "every sweep run with them first",
     )
-    _register(data_commands, "freeze", cmd_data_freeze, "freeze the task lists")
+    freeze = _register(data_commands, "freeze", cmd_data_freeze, "freeze the task lists")
+    freeze.add_argument(
+        "--folder",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="write the four files into this folder instead of splits/, for example to check "
+        "that a second draw gives the same files",
+    )
 
     preflight = _register(commands, "preflight", cmd_preflight, "check the reference solutions")
     preflight.add_argument(
