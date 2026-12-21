@@ -1,7 +1,8 @@
 # Backlog
 
 Work items for all three releases. Items for v0.1 are specified in full; items for v0.2 and v1.0
-are outlines that get full acceptance criteria when the previous release is out.
+are outlines that get full acceptance criteria when the previous release is out. B-22 has them
+already, because its work started before v0.1 was released.
 
 - Each item is one GitHub issue with the same number: B-07 is issue #7. Step 0 of the
   [implementation plan](implementation-plan.md) is issue #42. When an item's text changes here,
@@ -439,7 +440,8 @@ held-out.
 
 ## v0.2: integrated workflow (2026-12-27)
 
-Outlines. Each item gets full acceptance criteria when v0.1 is released.
+Outlines. Each item gets full acceptance criteria when v0.1 is released. B-22 is specified in
+full below the table.
 
 | ID | Item | Priority | Requirements | Done when |
 |---|---|---|---|---|
@@ -455,6 +457,108 @@ Outlines. Each item gets full acceptance criteria when v0.1 is released.
 | B-31 | Dress rehearsal on the dev set and protocol freeze | P0 | E1, E2, E3 | All five variants ran on the dev set through scoring, audit and analysis; cap and limits are set by the written rules; `docs/protocol.md` is tagged `protocol-v1` |
 | B-32 | Journey fixtures and journey tests J1 to J5 | P0 | E4, E5 | Five journey tests pass in CI on recorded sessions |
 | B-33 | Release v0.2 | P0 | R4, R6 | Tag, change log, `PROGRESS.md` entry, README updated |
+
+### B-22 · Loop engine and the four iterative variants from shared templates · P0
+
+**Owner:** Ivan · **Issue:** #22 · **PR:** – · **Closed:** – · **Done by:** –
+
+**Why:** the loop is the system under test. The comparison of the variants is fair only if the
+four iterative ones are one engine and one set of templates, and differ in the two switches alone.
+
+**Acceptance criteria**
+- [ ] `single-iter`, `team-notester`, `team-noplanner` and `team` run end to end with the scripted
+      LLM and the fake sandbox, through `start_run`, `run_public_task` and `run_in_sweep`. The
+      three signatures do not change.
+- [ ] A run makes the calls of protocol section 3 in order: `plan` only with a plan call, `code`,
+      `tests` once per run, an execution in the sandbox, then `change request` and `revise` after
+      every execution that did not pass, until the iteration limit is reached. An execution did
+      not pass if the code did not load, the execution did not complete or a test did not pass.
+- [ ] A test runs the four variants on one task with the same scripted answers. Apart from the
+      plan call the sequence of call kinds is identical, and every call of a kind uses the same
+      template text, prompt version and output schema in all four.
+- [ ] A run of an iterative variant depends on its configuration through `plan_call` and
+      `blind_tests` alone; the name is only stored. A test gives one variant the switches of
+      another and gets the other's requests, byte for byte.
+- [ ] The role named in a request (`planner`, `coder`, `tester`, `single`) follows from the two
+      switches. It is logged and is not part of what the provider receives; a test shows both.
+- [ ] Every call gets its input as a type of its own, with no field for anything the table "What
+      each call can see" does not list for it. The tester refuses every input type but its own
+      two, and those have no field, at any depth, for the code, the plan steps or the text of a
+      load error.
+- [ ] One test per call and column of that table (plan, code, tests, change request, revise;
+      blind tester, code in view), on a run with three revisions in which every plan step,
+      acceptance criterion, revision, test, test result and change request holds a word of its
+      own: the request holds exactly the words that the table and the readings below give its
+      call, of what existed when the call was made. One revision does not load, and its report
+      quotes it, as the sandbox writes it; that word reaches the code author and not the blind
+      tester.
+- [ ] The plan call sees the task only. A repair call sees the task, the answer that failed and
+      the error types, and nothing else. It directly follows the call it repairs, is made by the
+      same role and has the output schema of that call.
+- [ ] Every call is one prompt built from one template. Each part that is not template text is
+      built from a task field, a stored artifact, the payload of an earlier event of the run or,
+      in a repair call, the failed answer in the call log, and from nothing else. It carries its
+      origin: `model_output` for plan, code, tests, change requests and the two values of a
+      repair call, `sandbox_output` for reports. A test builds every part again from the stored
+      data.
+- [ ] No input type has a field for the token cap, the tokens used or left, the iteration limit or
+      the revisions left. A run with an unusual cap and limit has neither number in any request.
+- [ ] The iteration limit comes from the settings (`DEVTEAM_ITERATION_LIMIT`). A run writes at
+      most that many revisions; when the last one does not pass, the run ends as `failed` with
+      reason `iteration_limit` and makes no further model call. The limit is stored in the
+      call-log parameters of every call of an iterative variant, next to `token_cap`;
+      `single-oneshot` does not get it.
+- [ ] The token cap is enforced by the gateway alone. A call that the gateway refuses, or whose
+      answer is cut off at the cap, ends the run at any step as `budget_exhausted` with the last
+      complete revision as final, or none. No role gets such an answer, so its text never becomes
+      a plan, a revision, a test suite or a change request.
+- [ ] An answer that fails validation gets one repair call, counted against the budget; if the
+      answer to the repair call fails too, the run ends as `failed` with reason
+      `malformed_output`. A refusal of the model gets no repair call and ends the run the same
+      way. Tests cover every kind of call.
+- [ ] Generated code and tests reach only `Sandbox.execute`: the latest revision, the stored suite
+      and the limits of the settings. A provider or sandbox error writes no event and leaves the
+      run interrupted (`RunInterruptedError`).
+- [ ] The loop writes the event types of B-10 and changes none; stored events stay valid. Every
+      step checks its transition before it writes. Each plan, revision, suite and change request
+      names the LLM call that wrote it, and `revision_created` carries the ledger total.
+- [ ] The read model shows a run of an iterative variant as `ready_for_review`, `failed` or
+      `budget_exhausted` at its end, and as `interrupted` after every other event the loop writes.
+- [ ] `single-oneshot` is unchanged. A test committed before any source change of this item pins
+      its requests, response limits, call-log parameters, events and IDs: for the code call, the
+      repair call, every end of a run and a sweep run started again with its key. It passes with
+      its pinned values unchanged at every commit of this item; each pull request says that this
+      was checked on every one of its commits.
+- [ ] The templates load when the prompts folder holds only `VERSION`, `code.txt` and
+      `repair.txt`: `single-oneshot` runs, and an iterative variant is refused before anything is
+      written, with a `NotImplementedError` that names the missing templates; `devteam run` prints
+      it and exits with code 1. With all six templates, `devteam run` runs an iterative variant.
+      Some of the loop's four templates without the others are a `TemplateError` for every
+      variant.
+- [ ] Inside a sweep, an iterative variant is refused with `RunAlreadyStartedError` (a
+      `ValueError`) before anything is written if its run key already has a call with a
+      response: such a run continues through resume (B-25), never by starting its key again.
+      `single-oneshot` starts again as before.
+- [ ] Where protocol section 3 leaves room, our reading is written into the protocol before this
+      item closes:
+  - [ ] "Task" includes the signature and the visible examples in every cell. The plan call,
+        which the table does not list, sees the task only.
+  - [ ] A change request follows every execution that did not pass, a load error included. None
+        is written at the iteration limit.
+  - [ ] `revise` sees the latest revision, every change request and every execution report. The
+        blind change request sees the latest report only.
+  - [ ] A report enters a prompt without durations and image, with at most the first 2,000
+        characters of a load error and of the `stdout` of each test; an output cut this way is
+        marked as cut.
+  - [ ] The text of a load error can quote the code. The blind tester does not get it, only
+        whether the code loaded.
+  - [ ] A report quotes the line of a test that failed, so the code author sees that line in
+        every variant.
+
+Not part of this item: the dispute step (B-24); resume, replay and retry (B-25); the wording of
+the templates (B-23); a human's change request and held-back checks (B-28).
+
+**Requirements:** F2 to F7, F12, E2, E3
 
 ## v1.0: tested product and evidence (2027-01-03)
 
