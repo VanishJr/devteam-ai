@@ -1,13 +1,17 @@
-"""Building the engine from the settings and the command `devteam run` (backlog B-16).
+"""Building the engine from the settings and the command `devteam run` (backlog B-16, #76).
 
 The end-to-end tests go through `devteam.cli.main`, as a person would. The provider
 adapter is replaced by the scripted LLM and the Docker sandbox by the fake sandbox: no
 network, no Docker, no code is run. The templates are stubs made of placeholders only,
 written to a folder of the test: no template may exist before B-09. The settings come
 from environment variables set here; the `.env` file of the repository is not read.
+
+The frozen lists are made-up task IDs in a folder of the test as well. No test reads or
+writes `splits/` of the repository.
 """
 
 import os
+import sys
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +21,7 @@ import pytest
 from devteam import cli
 from devteam.agents import templates as templates_module
 from devteam.agents.single import SingleAgent
+from devteam.benchmark import public
 from devteam.config import Settings, SettingsError
 from devteam.domain.events import read_event
 from devteam.domain.models import (
@@ -31,6 +36,7 @@ from devteam.llm.client import RequestPart, TokenUsage
 from devteam.llm.fake import ScriptedLLM, Session, SessionStep
 from devteam.orchestrator import launch
 from devteam.orchestrator.engine import Engine
+from devteam.orchestrator.scoring_guard import scoring_modules_in
 from devteam.sandbox.docker_runner import DockerSandbox
 from devteam.sandbox.fake import FakeSandbox, SandboxCall
 from devteam.storage.artifacts import ArtifactStore
@@ -50,6 +56,9 @@ STUB_TEXTS = {"code": "${task}${signature}", "repair": "${task}${output}${proble
 LOADED = ExecutionReport(
     load_error=None, results=[], end_reason="completed", duration_s=0.1, image="fake"
 )
+# Made-up frozen lists. Task 17 has a public record; 18 and 99 are dev tasks without one.
+LISTS = {"dev": [17, 18, 99], "heldout_100": [2001, 2002], "extension": [3001]}
+DEV_TASKS_ONLY = "`devteam run` accepts only tasks in splits/dev.txt"
 
 
 def step(text: str, call_kind: str = "code") -> SessionStep:
@@ -65,16 +74,18 @@ class ScriptedAdapter(ScriptedLLM):
 
 
 class Folders(SimpleNamespace):
-    """The folders a test runs in: state, public data and prompts."""
+    """The folders a test runs in: state, public data, prompts and the frozen lists."""
 
     state: Path
     public: Path
     prompts: Path
+    splits: Path
 
 
 @pytest.fixture
 def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Folders:
-    """Settings from the environment only, a public record of task 17 and stub templates.
+    """Settings from the environment only, a public record of task 17, stub templates
+    and the made-up lists `LISTS`, in which task 17 is a dev task.
 
     Every DEVTEAM_ variable and provider key of the shell is removed first, so the test
     sees the defaults of `Settings` plus what it sets itself.
@@ -83,7 +94,12 @@ def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Folders:
     for name in list(os.environ):
         if name.startswith("DEVTEAM_") or name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
             monkeypatch.delenv(name)
-    found = Folders(state=tmp_path / "var", public=tmp_path / "public", prompts=tmp_path / "p")
+    found = Folders(
+        state=tmp_path / "var",
+        public=tmp_path / "public",
+        prompts=tmp_path / "p",
+        splits=tmp_path / "splits",
+    )
     monkeypatch.setenv("DEVTEAM_STATE_DIR", str(found.state))
     monkeypatch.setenv("DEVTEAM_PUBLIC_DATA_DIR", str(found.public))
     found.public.mkdir()
@@ -93,7 +109,28 @@ def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Folders:
     for kind, text in STUB_TEXTS.items():
         (found.prompts / f"{kind}.txt").write_text(text, encoding="utf-8")
     monkeypatch.setattr(templates_module, "PROMPTS_DIR", found.prompts)
+    found.splits.mkdir()
+    monkeypatch.setattr(public, "SPLITS_DIR", found.splits)
+    write_lists(found, **LISTS)
     return found
+
+
+def write_lists(folders: Folders, **task_ids: list[int]) -> None:
+    """Write frozen lists of the test, one task ID per line; a list not named stays as it is."""
+    for name, ids in task_ids.items():
+        lines = "".join(f"{task_id}\n" for task_id in ids)
+        (folders.splits / f"{name}.txt").write_text(lines, encoding="utf-8")
+
+
+def use_a_run_that_would_succeed(monkeypatch: pytest.MonkeyPatch) -> ScriptedAdapter:
+    """Script the model and the sandbox so that a run of task 17 ends ready for review.
+
+    A test of a refusal uses it: without the refusal, the command would return 0.
+    """
+    llm, _ = use_scripted_parts(
+        monkeypatch, [step(CodeRevision(code=CODE).model_dump_json())], [LOADED]
+    )
+    return llm
 
 
 def use_scripted_parts(
@@ -331,6 +368,165 @@ def test_a_per_role_model_breaks_benchmark_mode_and_is_refused(
     assert_refused(exit_code, capsys, "unset DEVTEAM_MODEL_CODER", folders, llm)
 
 
+# Only dev tasks run (#76). Task 17 has a public record, and the model and the sandbox
+# are scripted for a run that succeeds, so the lists are the only reason for a refusal.
+
+
+def test_a_dev_task_runs(
+    folders: Folders, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    llm = use_a_run_that_would_succeed(monkeypatch)
+
+    exit_code = cli.main(["run", "--task", "17"])
+
+    events = events_of(database(folders))
+    assert exit_code == 0
+    assert events[0].ids.task_id == "17"
+    assert events[-1].event_type == "run_ready_for_review"
+    assert f"run {events[0].ids.run_id}: run_ready_for_review" in capsys.readouterr().out
+    assert len(llm.calls) == 1
+
+
+@pytest.mark.parametrize("list_name", ["heldout_100", "extension"])
+def test_a_held_out_or_extension_task_is_refused_with_the_name_of_its_list(
+    folders: Folders,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    list_name: str,
+) -> None:
+    llm = use_a_run_that_would_succeed(monkeypatch)
+    write_lists(folders, **{"dev": [18, 99], list_name: [17]})
+
+    exit_code = cli.main(["run", "--task", "17"])
+
+    message = f"task 17 is in splits/{list_name}.txt. {DEV_TASKS_ONLY}"
+    assert_refused(exit_code, capsys, message, folders, llm)
+
+
+def test_a_task_in_no_list_is_refused(
+    folders: Folders, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    llm = use_a_run_that_would_succeed(monkeypatch)
+    write_lists(folders, dev=[18, 99])
+
+    exit_code = cli.main(["run", "--task", "17"])
+
+    message = f"task 17 is in none of the lists in splits/. {DEV_TASKS_ONLY}"
+    assert_refused(exit_code, capsys, message, folders, llm)
+
+
+@pytest.mark.parametrize("list_name", ["heldout_100", "extension"])
+def test_a_task_that_is_also_in_another_list_is_refused(
+    folders: Folders,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    list_name: str,
+) -> None:
+    # Damaged lists: the freeze never puts a task into two of them.
+    llm = use_a_run_that_would_succeed(monkeypatch)
+    write_lists(folders, **{list_name: [17]})
+
+    exit_code = cli.main(["run", "--task", "17"])
+
+    assert_refused(exit_code, capsys, f"task 17 is in splits/{list_name}.txt", folders, llm)
+
+
+def test_the_lists_are_checked_before_the_public_record_is_read(
+    folders: Folders, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    llm, _ = use_scripted_parts(monkeypatch, [], [])
+
+    exit_code = cli.main(["run", "--task", "2001"])  # held-out, and it has no public record
+
+    # The one message is about the list, not "no public record for task 2001".
+    assert_refused(exit_code, capsys, "task 2001 is in splits/heldout_100.txt", folders, llm)
+
+
+def test_the_lists_are_read_through_the_public_module_only(
+    folders: Folders, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_a_run_that_would_succeed(monkeypatch)
+    for path in folders.splits.iterdir():
+        path.unlink()  # no list file anywhere: the lists can only come from the loader
+    asked = []
+
+    def load_task_ids(name: str) -> list[int]:
+        asked.append(name)
+        return LISTS[name]
+
+    assert launch.load_task_ids is public.load_task_ids
+    monkeypatch.setattr(launch, "load_task_ids", load_task_ids)
+
+    exit_code = cli.main(["run", "--task", "17"])
+
+    assert exit_code == 0
+    assert sorted(asked) == ["dev", "extension", "heldout_100"]
+    # The freeze module is on the scoring side: the command never loads it.
+    assert scoring_modules_in(sys.modules) == []
+
+
+def test_before_the_lists_are_frozen_every_task_is_refused(
+    folders: Folders, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    llm = use_a_run_that_would_succeed(monkeypatch)
+    for path in folders.splits.iterdir():
+        path.unlink()
+
+    exit_code = cli.main(["run", "--task", "17"])
+
+    message = (
+        "cannot check task 17 against splits/dev.txt: there is no list dev.txt in splits/ "
+        "yet; the lists are frozen by B-09"
+    )
+    assert_refused(exit_code, capsys, message, folders, llm)
+
+
+@pytest.mark.parametrize("list_name", ["dev", "heldout_100", "extension"])
+def test_a_missing_list_refuses_a_dev_task(
+    folders: Folders,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    list_name: str,
+) -> None:
+    llm = use_a_run_that_would_succeed(monkeypatch)
+    (folders.splits / f"{list_name}.txt").unlink()
+
+    exit_code = cli.main(["run", "--task", "17"])
+
+    message = (
+        f"cannot check task 17 against splits/{list_name}.txt: "
+        f"there is no list {list_name}.txt in splits/ yet"
+    )
+    assert_refused(exit_code, capsys, message, folders, llm)
+
+
+@pytest.mark.parametrize("list_name", ["dev", "heldout_100", "extension"])
+@pytest.mark.parametrize(
+    "content",
+    [b"17\nseventeen\n", b"17\n\xff\n", None],
+    ids=["not a number", "not UTF-8", "a folder"],
+)
+def test_a_list_that_cannot_be_read_refuses_a_dev_task(
+    folders: Folders,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    list_name: str,
+    content: bytes | None,
+) -> None:
+    llm = use_a_run_that_would_succeed(monkeypatch)
+    path = folders.splits / f"{list_name}.txt"
+    path.unlink()
+    if content is None:
+        path.mkdir()
+    else:
+        path.write_bytes(content)
+
+    exit_code = cli.main(["run", "--task", "17"])
+
+    message = f"cannot check task 17 against splits/{list_name}.txt: "
+    assert_refused(exit_code, capsys, message, folders, llm)
+
+
 def assert_refused(
     exit_code: int,
     capsys: pytest.CaptureFixture,
@@ -345,6 +541,6 @@ def assert_refused(
     assert message in captured.err
     assert "Traceback" not in captured.err
     assert captured.out == ""
-    assert not database(folders).exists()
+    assert not folders.state.exists()
     if llm is not None:
         assert (llm.counted, llm.calls) == ([], [])
