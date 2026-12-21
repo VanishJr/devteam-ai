@@ -38,6 +38,8 @@ Where each field comes from:
   share one key and show the same sum (`_call_log_key`). So neither `tokens_used` nor
   `provenance["tokens"]` may be added up over runs: two runs of one key would count the
   same calls twice. A total over a sweep is a sum over the call log, not over the runs.
+  A voided run that was started again with a new start number has another key: each of
+  the two runs shows only its own tokens.
 - Provenance: model id and prompt version of the call that wrote the last revision
   (`revision_created.llm_call_id`), and the tokens per role.
 
@@ -104,8 +106,9 @@ STATE_AFTER_EVENT: dict[str, str] = {
     "run_resumed": INTERRUPTED,
 }
 
-# The key of a run in the LLM call log: sweep id, task id, variant and repetition.
-CallLogKey = tuple[str, str, str, int]
+# The key of a run in the LLM call log: sweep id, task id, variant, repetition and start
+# number (None for a first start and outside a sweep).
+CallLogKey = tuple[str, str, str, int, int | None]
 
 # A stored task is one of these two; both reject unknown fields, so only one fits.
 _STORED_TASK = TypeAdapter(TaskSpec | PublicTask)
@@ -238,22 +241,31 @@ def _start_of(first: Event) -> TaskSubmitted:
     return event
 
 
-def _call_log_key(start: TaskSubmitted) -> CallLogKey:
+def _call_log_key(submitted: TaskSubmitted) -> CallLogKey:
     """Return the key under which the LLM call log keeps the calls of the run.
 
     The rule is the engine's (`orchestrator.engine._run_key`); this is the only place in
-    the read model that repeats it. A run of a sweep is logged under its sweep and its
-    repetition, which its `task_submitted` records. A run outside a sweep is logged as a
-    sweep of its own, named by its run id, with repetition 1.
+    the read model that repeats it. A run of a sweep is logged under its sweep, its
+    repetition and its start number, which its `task_submitted` records (no start number
+    for a first start). A run outside a sweep is logged as a sweep of its own, named by
+    its run id, with repetition 1 and no start number.
 
-    A run of a sweep started again with the same key (sweep, task, variant, repetition)
-    is a new run with a new run id, but its calls go to the same place: answered steps are
-    taken from the log, new ones are added to it. Both runs therefore show the same tokens:
-    the sum under the key at the moment of the read, including what the other run spent.
+    A run of a sweep started again with the same key (sweep, task, variant, repetition,
+    start number) is a new run with a new run id, but its calls go to the same place:
+    answered steps are taken from the log, new ones are added to it. Both runs therefore
+    show the same tokens: the sum under the key at the moment of the read, including what
+    the other run spent.
     """
-    if start.sweep_id is None:
-        return (start.ids.run_id, start.ids.task_id, start.variant, 1)
-    return (start.sweep_id, start.ids.task_id, start.variant, start.repetition)
+    ids = submitted.ids
+    if submitted.sweep_id is None:
+        return (ids.run_id, ids.task_id, submitted.variant, 1, None)
+    return (
+        submitted.sweep_id,
+        ids.task_id,
+        submitted.variant,
+        submitted.repetition,
+        submitted.start,
+    )
 
 
 def _summary_fields(
@@ -304,14 +316,14 @@ def _tokens_per_role(conn: sqlite3.Connection) -> dict[CallLogKey, dict[str, int
     That is every response, and every failed attempt whose usage was stored.
     """
     query = (
-        "SELECT sweep_id, task_id, variant, repetition, role, "
+        "SELECT sweep_id, task_id, variant, repetition, start, role, "
         "sum(input_tokens + output_tokens) AS tokens FROM llm_calls "
         "WHERE input_tokens IS NOT NULL "
-        "GROUP BY sweep_id, task_id, variant, repetition, role ORDER BY min(seq)"
+        "GROUP BY sweep_id, task_id, variant, repetition, start, role ORDER BY min(seq)"
     )
     tokens: dict[CallLogKey, dict[str, int]] = {}
     for row in conn.execute(query):
-        key = (row["sweep_id"], row["task_id"], row["variant"], row["repetition"])
+        key = tuple(row[name] for name in ("sweep_id", "task_id", "variant", "repetition", "start"))
         tokens.setdefault(key, {})[row["role"]] = row["tokens"]
     return tokens
 

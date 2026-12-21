@@ -509,10 +509,10 @@ def test_start_run_without_an_installed_engine_is_refused() -> None:
 SWEEP = "sweep-1"
 
 
-def run_in_sweep(setup: Setup, repetition: int = 1) -> str:
+def run_in_sweep(setup: Setup, repetition: int = 1, **start: int) -> str:
     """Run single-oneshot on the public task as one run of the sweep SWEEP."""
     return setup.engine.run_in_sweep(
-        PUBLIC_TASK, sweep_id=SWEEP, variant="single-oneshot", repetition=repetition
+        PUBLIC_TASK, sweep_id=SWEEP, variant="single-oneshot", repetition=repetition, **start
     )
 
 
@@ -530,6 +530,7 @@ def test_a_run_of_a_sweep_is_keyed_by_sweep_task_variant_and_repetition_in_the_s
     submitted = events[0]
     assert isinstance(submitted, TaskSubmitted)
     assert (submitted.sweep_id, submitted.repetition) == (SWEEP, 2)
+    assert submitted.start is None  # a first start stores no start number
     assert (submitted.variant, submitted.mode) == ("single-oneshot", "benchmark")
     with closing(connect(setup.database)) as conn:
         [logged] = read_calls(conn, SWEEP)
@@ -577,6 +578,60 @@ def test_another_repetition_of_a_sweep_calls_the_provider_again_for_the_same_pro
         first, second = read_calls(conn, SWEEP)
     assert (first.run.repetition, second.run.repetition) == (1, 2)
     assert first.request == second.request
+
+
+def test_a_voided_run_started_again_with_the_next_start_number_begins_fresh(
+    tmp_path: Path,
+) -> None:
+    steps = [code_step(input_tokens=420, output_tokens=95), code_step()]
+    setup = make(tmp_path, steps)
+    setup.engine._sandbox = BrokenSandbox()  # the first start stops after the model answered
+    with pytest.raises(RunInterruptedError) as raised:
+        run_in_sweep(setup)
+    setup.engine._sandbox = setup.sandbox
+
+    again = run_in_sweep(setup, start=2)
+
+    assert len(setup.llm.calls) == 2  # the answer of the voided run is not reused
+    voided = events_of(setup.database, raised.value.run_id)
+    fresh = events_of(setup.database, again)
+    assert (voided[0].start, fresh[0].start) == (None, 2)
+    assert (voided[0].sweep_id, voided[0].repetition) == (fresh[0].sweep_id, fresh[0].repetition)
+    assert types_of(fresh)[-1] == "run_ready_for_review"
+    assert fresh[1].llm_call_id != voided[1].llm_call_id
+    assert (voided[1].tokens_used, fresh[1].tokens_used) == (515, 400)  # the ledger began at zero
+    with closing(connect(setup.database)) as conn:
+        calls = read_calls(conn, SWEEP)  # both starts are under the official sweep id
+    assert [(call.run.start, call.step, call.attempt) for call in calls] == [
+        (None, 1, 1),
+        (2, 1, 2),
+    ]
+
+
+def test_each_start_number_of_a_sweep_keeps_its_own_answers(tmp_path: Path) -> None:
+    setup = make(tmp_path, [code_step(), code_step()], reports=[report()] * 4)
+    first = run_in_sweep(setup)  # start 1 unless told otherwise
+    second = run_in_sweep(setup, start=2)
+
+    again = [run_in_sweep(setup, start=1), run_in_sweep(setup, start=2)]
+
+    assert len(setup.llm.calls) == 2  # started again with its own key, each start is answered
+    calls = [events_of(setup.database, run_id)[1].llm_call_id for run_id in (first, second, *again)]
+    assert calls[0] != calls[1]
+    assert calls[2:] == calls[:2]
+
+
+@pytest.mark.parametrize("start", [0, -1, True, "2", 1.0, None])
+def test_a_run_of_a_sweep_with_a_bad_start_number_writes_nothing(
+    tmp_path: Path, start: object
+) -> None:
+    setup = make(tmp_path, [code_step()])
+
+    with pytest.raises(ValueError, match="start must be a positive int"):
+        run_in_sweep(setup, start=start)
+
+    assert not setup.database.exists()
+    assert setup.llm.counted == []
 
 
 @pytest.mark.parametrize(

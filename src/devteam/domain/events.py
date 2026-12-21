@@ -121,9 +121,16 @@ class TaskSubmitted(RunEvent):
     log alone. The two are set together or not at all, only in benchmark mode, and the
     sweep is the project of the run.
 
-    Both fields are optional: events stored before they existed stay valid. They go into
-    the payload only when they are set, so a run outside a sweep stores the same payload
-    as before.
+    `start` is the start number of the run: which fresh start of that manifest entry it
+    belongs to. It is None for the first start and 2 for the start that replaces a voided
+    run (docs/protocol.md, section 10), and it is set only for a run of a sweep. Starting
+    an interrupted run again does not change it: runs of one entry with the same `start`
+    share their answers in the call log, and a run with a higher `start` began fresh.
+    Read it as `start or 1` to compare the starts of an entry.
+
+    The three fields are optional: events stored before they existed stay valid. Each
+    goes into the payload only when it is set, so a run outside a sweep and a first start
+    store the same payload as before.
     """
 
     event_type = "task_submitted"
@@ -132,6 +139,7 @@ class TaskSubmitted(RunEvent):
     mode: RunMode
     sweep_id: Id | None = None
     repetition: Annotated[StrictInt, Field(ge=1)] | None = None
+    start: Annotated[StrictInt, Field(ge=2)] | None = None
 
     @model_validator(mode="after")
     def not_a_retry(self) -> Self:
@@ -142,9 +150,14 @@ class TaskSubmitted(RunEvent):
 
     @model_validator(mode="after")
     def sweep_fields_fit(self) -> Self:
-        """Require both sweep fields or neither, a benchmark run, and the sweep as project."""
+        """Require both sweep fields or neither, a benchmark run, and the sweep as project.
+
+        A start number is allowed only with them.
+        """
         if (self.sweep_id is None) != (self.repetition is None):
             raise ValueError("sweep_id and repetition are set together or not at all")
+        if self.start is not None and self.sweep_id is None:
+            raise ValueError("start is set only for a run of a sweep")
         if self.sweep_id is not None:
             if self.mode != "benchmark":
                 raise ValueError("a run of a sweep is a benchmark run")
@@ -155,8 +168,8 @@ class TaskSubmitted(RunEvent):
     def log_arguments(self) -> dict[str, Any]:
         """Return the arguments of `EventLog.append`; the sweep fields only if they are set."""
         arguments = super().log_arguments()
-        if self.sweep_id is None:
-            for name in ("sweep_id", "repetition"):
+        for name in ("sweep_id", "repetition", "start"):
+            if getattr(self, name) is None:
                 del arguments["payload"][name]
         return arguments
 

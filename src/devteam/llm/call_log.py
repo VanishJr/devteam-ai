@@ -3,12 +3,13 @@
 Stores the model configuration, the effort level, the prompt version, the token usage and
 the parts of the request, each tagged by origin: our template, a public task field, model
 output or sandbox output. The leak audit relies on these tags. Rows are persisted through
-`devteam.storage` (table `llm_calls`, migration 2).
+`devteam.storage` (table `llm_calls`, migrations 2 and 3).
 
 How the gateway uses the log:
 
 - A gateway serves one run, and its call log is bound to the run's key: sweep, task,
-  variant and repetition (`RunKey`). The request itself carries none of them.
+  variant, repetition and, from the second start on, the start number (`RunKey`). The
+  request itself carries none of them.
 - The gateway numbers the calls of a run that got a response: step 1, 2, 3, ... The
   attempts of one step are numbered 1, 2, 3, ... A failed attempt uses up no step.
 - Every attempt is one row: a response, a transient error or a fatal error. The row is
@@ -19,10 +20,20 @@ How the gateway uses the log:
   such an attempt, and `billed_usage` returns it with the responses of its step, so the
   ledger of a resumed run includes it.
 - Reuse: if a step already has a response in the log, the gateway returns it and calls
-  nobody. A stored response is reused only for the same sweep, task, variant, repetition
-  and step number, so two repetitions with identical prompts still make two provider
-  calls. A failed attempt is never reused: the step is tried again, and its attempt
-  numbers go on.
+  nobody. A stored response is reused only for the same sweep, task, variant, repetition,
+  start number and step number, so two repetitions with identical prompts still make two
+  provider calls. A failed attempt is never reused: the step is tried again, and its
+  attempt numbers go on.
+- The start number (migration 3) is how a voided run is started again fresh
+  (docs/protocol.md, section 10). The first start of a manifest entry (task, variant,
+  repetition) stores no start number, so it stores what it stored before the number
+  existed. The start that replaces a voided run is start 2: it is another key, so it
+  reuses no answer of the first start and its ledger begins at zero. The sweep id is the
+  same in both, so `read_calls` returns every start of a sweep.
+- The attempt numbers of a step go on from one start to the next, like after a restart:
+  if the first start used attempts 1 and 2 of step 1, the first attempt of step 1 in
+  start 2 is attempt 3. The table's uniqueness rule for the place of an attempt is older
+  than the start number and cannot be changed (see the migration script).
 
 Resuming a run: the engine builds a new gateway with the same run key and makes the run's
 calls again from the first one. Every step that has a response gets it back from the log,
@@ -40,7 +51,9 @@ knowing its keys. The model id that the provider returned is stored with each re
 
 The id of a call is the SHA-256 of its row (`call_id_of`), like the hash of an artifact.
 An event that carries the id therefore puts the whole call under the hash chain, and
-`verify_calls` finds a row that was changed outside the application.
+`verify_calls` finds a row that was changed outside the application. The start number
+goes into the id only when it is set, so the id of a first start, and of every row
+written before the column existed, is the hash of the row as it always was.
 
 The leak audit reads a sweep with `read_calls` (docs/protocol.md, section 9).
 
@@ -63,7 +76,8 @@ from devteam.storage.event_log import canonical_json
 
 Outcome = Literal["response", "transient_error", "fatal_error"]
 
-# Every column of `llm_calls` except `seq` and `call_id`. All of them go into the call id.
+# Every column of `llm_calls` except `seq`, `call_id` and the columns that later migrations
+# added. All of them go into the call id.
 HASHED_COLUMNS = (
     "sweep_id",
     "task_id",
@@ -89,8 +103,16 @@ HASHED_COLUMNS = (
     "created_at",
 )
 
+# Columns added after the first rows were written. Each goes into the call id only when
+# it is set: a row without it keeps the id it was given, like an event of the event log.
+LATER_COLUMNS = ("start",)
+
 _USAGE = ("input_tokens", "output_tokens", "cached_input_tokens")
-_SAME_STEP = "sweep_id = ? AND task_id = ? AND variant = ? AND repetition = ? AND step = ?"
+_ENTRY = "sweep_id = ? AND task_id = ? AND variant = ? AND repetition = ?"
+# One step of one run. `IS` also matches a first start, which has no start number (NULL).
+_SAME_STEP = f"{_ENTRY} AND start IS ? AND step = ?"
+# One step of one manifest entry, in every start of it.
+_STEP_OF_ENTRY = f"{_ENTRY} AND step = ?"
 
 
 class ResumeMismatchError(RuntimeError):
@@ -98,12 +120,19 @@ class ResumeMismatchError(RuntimeError):
 
 
 class RunKey(FrozenModel):
-    """One run of a sweep: the part of a call's place that the request does not carry."""
+    """One run of a sweep: the part of a call's place that the request does not carry.
+
+    `start` is the start number: which fresh start of one manifest entry (task, variant,
+    repetition) the run belongs to. It is None for the first start and 2 for the start
+    that replaces a voided run. A run outside a sweep has one start only, so it is None
+    there too. Starting an interrupted run again keeps the key, start number included.
+    """
 
     sweep_id: str = Field(min_length=1)
     task_id: str = Field(min_length=1)
     variant: str = Field(min_length=1)
     repetition: int = Field(ge=1)
+    start: int | None = Field(default=None, ge=2)
 
 
 @dataclass(frozen=True)
@@ -125,9 +154,13 @@ class LoggedCall:
 
 
 def call_id_of(columns: Mapping[str, Any]) -> str:
-    """Return the id of a call: SHA-256 of its stored columns, in the event log's JSON form."""
-    canonical = canonical_json({name: columns[name] for name in HASHED_COLUMNS})
-    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
+    """Return the id of a call: SHA-256 of its stored columns, in the event log's JSON form.
+
+    A column of `LATER_COLUMNS` is left out when it is empty.
+    """
+    hashed = {name: columns[name] for name in HASHED_COLUMNS}
+    hashed |= {name: columns[name] for name in LATER_COLUMNS if columns[name] is not None}
+    return hashlib.sha256(canonical_json(hashed).encode("ascii")).hexdigest()
 
 
 class CallLog:
@@ -230,7 +263,11 @@ class CallLog:
         error: str | None = None,
         usage: TokenUsage | None = None,
     ) -> str:
-        """Insert one attempt under the write lock: the next attempt number of its step."""
+        """Insert one attempt under the write lock: the next attempt number of its step.
+
+        The attempt numbers of a step go on across the starts of its manifest entry, and a
+        step has at most one response in each start.
+        """
         for name, value in (("step", step), ("max_output_tokens", max_output_tokens)):
             if type(value) is not int:  # SQLite would store another value than the one hashed
                 raise TypeError(f"{name} must be an int, got {value!r}")
@@ -247,11 +284,13 @@ class CallLog:
         if usage is not None:  # a failed attempt that was billed
             columns |= usage.model_dump()
         query = (
-            "SELECT max(attempt) AS last, max(outcome = 'response') AS answered "
-            f"FROM llm_calls WHERE {_SAME_STEP}"
+            "SELECT max(attempt) AS last, "
+            "max(outcome = 'response' AND start IS ?) AS answered "
+            f"FROM llm_calls WHERE {_STEP_OF_ENTRY}"
         )
+        *entry, start = self._key()
         with write_transaction(self._conn):
-            row = _query(self._conn, query, (*self._key(), step)).fetchone()
+            row = _query(self._conn, query, (start, *entry, step)).fetchone()
             if row["answered"]:
                 raise RuntimeError(
                     f"step {step} of run {self._key()} already has a response; "
@@ -265,17 +304,20 @@ class CallLog:
             self._conn.execute(f"INSERT INTO llm_calls ({names}) VALUES ({placeholders})", columns)
         return columns["call_id"]
 
-    def _key(self) -> tuple[str, str, str, int]:
-        """The run key as values for a query."""
+    def _key(self) -> tuple[str, str, str, int, int | None]:
+        """The run key as values for a query: the manifest entry, then the start number."""
         run = self._run
-        return (run.sweep_id, run.task_id, run.variant, run.repetition)
+        return (run.sweep_id, run.task_id, run.variant, run.repetition, run.start)
 
 
 def read_calls(conn: sqlite3.Connection, sweep_id: str) -> list[LoggedCall]:
     """Return every attempt of a sweep, failed ones included, in the order they were written.
 
     This is what the leak audit reads (docs/protocol.md, section 9): the request parts of
-    each attempt with their origin tags, and the text of each response.
+    each attempt with their origin tags, and the text of each response. Every start of a
+    manifest entry is included, so the calls of a voided run are read too; `run.start` of
+    each call tells them apart. It is None for a first start: compare it as `start or 1`,
+    and in SQL as `coalesce(start, 1)`.
     """
     query = "SELECT * FROM llm_calls WHERE sweep_id = ? ORDER BY seq"
     return [_to_call(row) for row in _query(conn, query, (sweep_id,))]

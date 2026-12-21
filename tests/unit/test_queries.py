@@ -353,7 +353,7 @@ def test_tokens_count_every_billed_attempt_of_the_run_and_nothing_else(
     assert get_run("run-1").tokens_used == 460
 
 
-# --- runs inside a sweep: the call log key is the sweep, task, variant and repetition ---
+# --- runs inside a sweep: the call log key is the sweep, task, variant, repetition, start ---
 
 IN_SWEEP = {"sweep_id": "sweep-1", "variant": "single-oneshot"}
 
@@ -402,6 +402,23 @@ def test_an_interrupted_run_and_its_restart_in_a_sweep_share_one_key_and_one_tok
         (restart, "ready_for_review", 400),
     ]
     assert get_run(interrupted).provenance["tokens"] == get_run(restart).provenance["tokens"]
+
+
+def test_a_voided_run_and_its_new_start_each_show_their_own_tokens(database: Path) -> None:
+    voided_steps = [code_step(input_tokens=420, output_tokens=95)]
+    with pytest.raises(RunInterruptedError) as raised:  # the sandbox fails after the answer
+        make_engine(database, voided_steps, reports=[]).run_in_sweep(
+            PUBLIC_TASK, **IN_SWEEP, repetition=1
+        )
+    again = make_engine(database, [code_step()]).run_in_sweep(
+        PUBLIC_TASK, **IN_SWEEP, repetition=1, start=2
+    )
+
+    assert [(run.run_id, run.state, run.tokens_used) for run in list_runs()] == [
+        (raised.value.run_id, INTERRUPTED, 515),
+        (again, "ready_for_review", 400),
+    ]
+    assert get_run(again).provenance["tokens"] == {"single": 400}
 
 
 # --- get_run: events, revisions, last execution, provenance ---
