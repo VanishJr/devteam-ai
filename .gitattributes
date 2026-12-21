@@ -1,0 +1,4 @@
+# The frozen task lists are hashed byte for byte (splits/SHA256SUMS). Keep Unix line ends in
+# splits/ on every checkout, also with core.autocrlf on Windows, or the hash check fails
+# (tests/unit/test_frozen_lists.py).
+splits/* text eol=lf
