@@ -58,7 +58,7 @@ def test_schema_version_is_stored_in_the_database_file(db_path, conn):
     conn.close()
 
     plain = sqlite3.connect(db_path)  # no code of ours involved
-    assert plain.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 2
+    assert plain.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 3
     plain.close()
 
 
@@ -152,8 +152,8 @@ def test_a_version_1_database_gets_the_call_log_and_keeps_its_data(conn, monkeyp
     conn.execute("INSERT INTO artifacts (hash, content, created_at) VALUES (?, ?, ?)",
                  ("a" * 64, b"kept", "2026-12-05T00:00:00+00:00"))  # fmt: skip
 
-    assert db.migrate(conn) == 2
+    assert db.migrate(conn) == db.SCHEMA_VERSION
 
     assert _tables(conn) == OUR_TABLES
-    assert db.schema_version(conn) == 2
+    assert db.schema_version(conn) == db.SCHEMA_VERSION
     assert conn.execute("SELECT content FROM artifacts").fetchone()[0] == b"kept"

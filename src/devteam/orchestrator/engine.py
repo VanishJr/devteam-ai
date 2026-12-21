@@ -44,10 +44,11 @@ IDs of a run (`EventIds`) and the key of its call log (`RunKey`):
   repetition 1. So a stored answer is reused only when this same run is resumed, never by
   another run of the same task or by a retry.
 - Benchmark run inside a sweep (`run_in_sweep`, for the sweep runner of B-18): the sweep
-  runner names the sweep and the repetition. The run key is the sweep, the MBPP task ID as
-  text, the variant and the repetition; the project is the sweep; attempt and run get a
-  new ID. `task_submitted` records the sweep and the repetition, so the run can be matched
-  to its entry in the sweep manifest from the event log alone.
+  runner names the sweep, the repetition and the start number. The run key is the sweep,
+  the MBPP task ID as text, the variant, the repetition and, from the second start on, the
+  start number; the project is the sweep; attempt and run get a new ID. `task_submitted`
+  records the same, so the run can be matched to its entry in the sweep manifest from the
+  event log alone.
 
 Starting a run of a sweep again with the same key makes a new run (a new run id) on the
 same call log: every step that already has a response is answered from the log, and only
@@ -58,9 +59,14 @@ executes its code again, and a report that differs would change the next prompt
 (`ResumeMismatchError`). Runs of the loop (B-22) continue through resume (B-25) instead.
 
 A voided run (docs/protocol.md, section 10) must start fresh, without the answers of the
-run it replaces. With one key per sweep, task, variant and repetition, starting it again
-here would continue it. A key of its own for such a start is not offered yet; it comes
-with the decision of B-18.
+run it replaces. That is what the start number is for: the first start of a manifest entry
+is `start=1`, and the sweep runner starts the entry again with `start=2`. The new key has
+no answer in the call log, so every call goes to the provider and the ledger of the new
+run begins at zero. The tokens of the voided run stay in the log under the first start,
+with the same sweep id. A first start stores no start number, neither in the call log nor
+in `task_submitted`: it stores what it stored before the number existed, and only a later
+start is marked. Which run of an entry counts is a rule of the sweep runner: the run with
+a final event and the highest start number.
 
 Resume (B-25) builds a new gateway with the same run key and asks the run's calls again
 from the first one. That works because no prompt depends on an ID, a time or anything else
@@ -225,19 +231,24 @@ class Engine:
         )
 
     def run_in_sweep(
-        self, task: PublicTask, *, sweep_id: str, variant: str, repetition: int
+        self, task: PublicTask, *, sweep_id: str, variant: str, repetition: int, start: int = 1
     ) -> str:
         """Run `variant` on a benchmark task as one run of a sweep, and return the run id.
 
-        The run key in the call log is (`sweep_id`, task ID, `variant`, `repetition`), and
-        the sweep is the project of the run. Called again with the same key, it makes a
-        new run whose steps are answered from the call log as far as they have a response,
-        so no provider call is repeated. Another repetition is another key: its calls go
-        to the provider even if the prompts are the same.
+        The run key in the call log is (`sweep_id`, task ID, `variant`, `repetition`,
+        `start`), and the sweep is the project of the run. Called again with the same key,
+        it makes a new run whose steps are answered from the call log as far as they have
+        a response, so no provider call is repeated. Another repetition is another key:
+        its calls go to the provider even if the prompts are the same.
+
+        `start` is 1 for the first start of a manifest entry. To start a voided run again
+        (docs/protocol.md, section 10), pass `start=2`: another key again, so the run
+        reuses no answer of the voided run and its token count begins at zero. Start 1 is
+        stored as no start number; `task_submitted.start` is set from 2 on.
 
         Raises what `start_run` raises. A blank `sweep_id`, the project name of runs outside
-        a sweep ("default", "benchmark") or a `repetition` that is not a positive int is a
-        `ValueError`, and nothing is written.
+        a sweep ("default", "benchmark"), or a `repetition` or `start` that is not a
+        positive int is a `ValueError`, and nothing is written.
         """
         return self._run(
             task=task,
@@ -248,6 +259,7 @@ class Engine:
             task_id=str(task.task_id),
             sweep_id=sweep_id,
             repetition=repetition,
+            start=start,
         )
 
     def _run(
@@ -261,11 +273,12 @@ class Engine:
         task_id: str,
         sweep_id: str | None = None,
         repetition: int | None = None,
+        start: int | None = None,
     ) -> str:
         """Drive one run until it waits for review or ends, and return its run id.
 
-        `sweep_id` and `repetition` are given for a run of a sweep only. Nothing is written
-        if a scoring module is loaded, the variant cannot run yet or an ID does not fit.
+        `sweep_id`, `repetition` and `start` are given for a run of a sweep only. Nothing is
+        written if a scoring module is loaded, the variant cannot run yet or an ID does not fit.
         An error after `task_submitted` is raised as `RunInterruptedError`.
         """
         check_no_scoring_module_loaded()
@@ -278,7 +291,7 @@ class Engine:
         ids = EventIds(
             project_id=project_id, task_id=task_id, attempt_id=_new_id(), run_id=_new_id()
         )
-        key, sweep_fields = _run_key(ids, variant.name, sweep_id, repetition)
+        key, sweep_fields = _run_key(ids, variant.name, sweep_id, repetition, start)
         conn = connect(self._database)
         try:
             migrate(conn)
@@ -366,12 +379,13 @@ def _new_id() -> str:
 
 
 def _run_key(
-    ids: EventIds, variant: str, sweep_id: str | None, repetition: int | None
+    ids: EventIds, variant: str, sweep_id: str | None, repetition: int | None, start: int | None
 ) -> tuple[RunKey, dict[str, Any]]:
     """Return the call log key of a run and the sweep fields of its `task_submitted`.
 
     Outside a sweep (`sweep_id` None) a run is a sweep of its own, named by its run id,
-    with repetition 1, and `task_submitted` gets no sweep fields.
+    with repetition 1 and no start number, and `task_submitted` gets no sweep fields.
+    Inside a sweep, start 1 is stored as no start number (None).
     """
     if sweep_id is None:
         key = RunKey(sweep_id=ids.run_id, task_id=ids.task_id, variant=variant, repetition=1)
@@ -380,10 +394,15 @@ def _run_key(
     if sweep_id in (PRODUCT_PROJECT_ID, BENCHMARK_PROJECT_ID):
         raise ValueError(f"{sweep_id!r} is the project of runs outside a sweep, not a sweep id")
     # Checked here, before anything is written: RunKey would turn True into 1 and "2" into 2.
-    if type(repetition) is not int or repetition < 1:
-        raise ValueError(f"repetition must be a positive int, got {repetition!r}")
-    key = RunKey(sweep_id=sweep_id, task_id=ids.task_id, variant=variant, repetition=repetition)
-    return key, {"sweep_id": sweep_id, "repetition": repetition}
+    for name, value in (("repetition", repetition), ("start", start)):
+        if type(value) is not int or value < 1:
+            raise ValueError(f"{name} must be a positive int, got {value!r}")
+    sweep_fields = {
+        "sweep_id": sweep_id,
+        "repetition": repetition,
+        "start": None if start == 1 else start,
+    }
+    return RunKey(task_id=ids.task_id, variant=variant, **sweep_fields), sweep_fields
 
 
 # The engine `start_run` uses. Set once at startup with `install_engine`.

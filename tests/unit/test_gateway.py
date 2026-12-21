@@ -320,7 +320,13 @@ def test_two_repetitions_with_identical_prompts_make_two_provider_calls(tmp_path
 
 @pytest.mark.parametrize(
     "change",
-    [{"sweep_id": "sweep-2"}, {"task_id": "12"}, {"variant": "team"}, {"repetition": 2}],
+    [
+        {"sweep_id": "sweep-2"},
+        {"task_id": "12"},
+        {"variant": "team"},
+        {"repetition": 2},
+        {"start": 2},  # RUN is a first start
+    ],
 )
 def test_a_stored_response_is_reused_only_by_the_same_run(change: dict) -> None:
     first = Setup(reply(text="first answer"))
@@ -331,6 +337,27 @@ def test_a_stored_response_is_reused_only_by_the_same_run(change: dict) -> None:
 
     assert other.gateway.complete(REQUEST, max_output_tokens=700).text == "new answer"
     assert len(other.llm.calls) == 1
+
+
+def test_a_new_start_of_a_run_calls_the_provider_again_and_its_ledger_begins_at_zero() -> None:
+    voided = Setup(reply(usage=TokenUsage(input_tokens=300, output_tokens=40)))  # first start
+    voided.gateway.complete(REQUEST, max_output_tokens=700)
+    again = Setup(
+        reply(text="new answer", usage=TokenUsage(input_tokens=50, output_tokens=12)),
+        conn=voided.conn,
+        run=RunKey(**(RUN.model_dump() | {"start": 2})),
+    )
+
+    assert again.gateway.complete(REQUEST, max_output_tokens=700).text == "new answer"
+
+    assert len(again.llm.calls) == 1
+    assert (voided.gateway.ledger.total, again.gateway.ledger.total) == (340, 62)
+    # A gateway built again on each key rebuilds only that start's ledger from the log.
+    for start, total in ((None, 340), (2, 62)):
+        key = RunKey(**(RUN.model_dump() | {"start": start}))
+        resumed = Setup(conn=voided.conn, run=key)
+        resumed.gateway.complete(REQUEST, max_output_tokens=700)
+        assert (resumed.llm.calls, resumed.gateway.ledger.total) == ([], total)
 
 
 def test_identical_calls_within_one_run_are_two_steps_and_two_provider_calls() -> None:

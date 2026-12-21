@@ -306,6 +306,7 @@ def test_task_submitted_of_a_run_of_a_sweep_names_its_sweep_and_repetition(log) 
     stored = log.append(**event.log_arguments())
 
     assert stored.payload == {**OLD_PAYLOAD, "sweep_id": "sweep-1", "repetition": 2}
+    assert event.start is None  # a first start stores what it stored before the start number
     assert read_event(stored) == event
     assert log.verify().ok
 
@@ -316,7 +317,7 @@ def test_task_submitted_outside_a_sweep_stores_the_payload_it_stored_before(log)
     stored = log.append(**event.log_arguments())
 
     assert stored.payload == OLD_PAYLOAD
-    assert (event.sweep_id, event.repetition) == (None, None)
+    assert (event.sweep_id, event.repetition, event.start) == (None, None, None)
 
 
 def test_a_task_submitted_stored_before_the_sweep_fields_existed_stays_valid(log) -> None:
@@ -352,6 +353,34 @@ def test_the_sweep_fields_come_together_in_benchmark_mode_with_the_sweep_as_proj
         TaskSubmitted(
             ids=ids, task_hash=OTHER_HASH, variant="single-oneshot", mode=mode, **sweep_fields
         )
+
+
+def test_task_submitted_of_a_run_of_a_sweep_names_its_start_number(log) -> None:
+    event = TaskSubmitted(ids=SWEEP_IDS, **OLD_PAYLOAD, sweep_id="sweep-1", repetition=2, start=2)
+
+    stored = log.append(**event.log_arguments())
+
+    assert stored.payload == {**OLD_PAYLOAD, "sweep_id": "sweep-1", "repetition": 2, "start": 2}
+    assert read_event(stored) == event
+    assert log.verify().ok
+
+
+@pytest.mark.parametrize(
+    ("ids", "fields"),
+    [
+        (IDS, {"start": 2}),  # not a run of a sweep
+        (SWEEP_IDS, {"sweep_id": "sweep-1", "repetition": 1, "start": 1}),  # stored as none
+        (SWEEP_IDS, {"sweep_id": "sweep-1", "repetition": 1, "start": 0}),
+        (SWEEP_IDS, {"sweep_id": "sweep-1", "repetition": 1, "start": True}),
+        (SWEEP_IDS, {"sweep_id": "sweep-1", "repetition": 1, "start": "2"}),
+        (SWEEP_IDS, {"sweep_id": "sweep-1", "repetition": 1, "start": 2.0}),
+    ],
+)
+def test_a_stored_start_number_is_an_int_from_2_on_of_a_run_of_a_sweep(
+    ids: EventIds, fields: dict
+) -> None:
+    with pytest.raises(ValidationError, match="start"):
+        TaskSubmitted(ids=ids, **OLD_PAYLOAD, **fields)
 
 
 @pytest.mark.parametrize("sweep_id", ["", "   ", 1])
