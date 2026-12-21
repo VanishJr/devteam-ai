@@ -4,71 +4,93 @@
 one finished benchmark run. Both run every saved revision (every `revision_created` event)
 against both hidden suites with the harness of B-07, one execution at a time
 (docs/protocol.md, section 10), and store the results in the scores database
-(`scoring.scores`), never in the run-time database.
+(`scoring.scores`), never in the run-time database, which is opened read-only.
 
 What is refused, before anything is written:
 
-- A sweep that is not closed. Closing (`devteam eval`, B-18) records the SHA-256 of the
-  manifest and the head of the event log. The manifest must still have that hash, the
-  event log must still hold that head (`EventLog.verify`), and no event of the sweep may
-  come after it. So all generation of a sweep is over before its scoring starts (protocol,
-  section 9).
+- A sweep that is not closed. Closing (`devteam eval`, B-18) writes `closed.json`: the
+  SHA-256 of the manifest, the head of the event log and the run that counts for each entry
+  of the manifest (`evaluation.manifest`). The manifest must still have that hash, the event
+  log must still hold that head (`EventLog.verify`), and no event of the sweep may come
+  after it. Each counted run must be a run of this sweep for its own entry, named once, end
+  with a final event before the head, and be the run of its entry with the highest start
+  number (a voided run starts again with the next one, #91; a run without one is start 1).
+  So all generation of a sweep is over before its scoring starts (protocol, section 9).
 - A run that has not finished, a product run (it has no hidden tests), and a run of a sweep
-  that is not closed.
-- A task without a valid hidden record: every record is read before the first execution.
+  that is not closed. A run outside a sweep must be about a dev task, and the event log
+  must pass `EventLog.verify`.
+- A revision number that appears twice in one run, a revision whose code is missing from
+  the artifact store, and a task without a valid hidden record.
 - Docker that is not running or a sandbox image that is not built.
+- A second `devteam score` while one is running (`scores.lock` in the state folder).
 
-Each command is a new pass of the scores database. A pass counts only when it is complete.
-Docker failing during the pass, the sandbox image changing during the pass, or Ctrl-C stops
-it with nothing counted, and the next command starts a new pass. When a pass is complete,
-it is compared with the previous complete pass of the same sweep or run, and every
-difference is printed: the protocol scores a sweep twice and compares the two passes.
+Each command is a new pass of the scores database, which records what was scored: the
+head, the image, the time limit, and the hashes of the sweep's two files. A pass counts
+only when it is complete. Docker failing, the sandbox image changing (checked on every
+report, and by asking Docker for the image of the tag again after the last execution), or
+Ctrl-C stops it with nothing counted, and the next command starts a new pass. A complete
+pass is compared with the previous complete pass of the same sweep or run: conditions
+first, then every result. Every difference is printed, and the exit code is 2 when there
+is one (protocol, section 10: a sweep is scored twice and the two passes compared).
 
 Nothing flows back to the agents: no run-time module may import this module
-(`uv run lint-imports`), and the output names runs, revisions and suites, never tests.
+(`uv run lint-imports`), and the output names runs, revisions and suites, never tests. The
+scoring process loads no engine, agent or provider SDK.
 
 Requirements (docs/requirements.md): F8, N4, N7, E1.
 """
 
+import os
+import sqlite3
 import sys
-from collections.abc import Sequence
-from contextlib import closing
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
 
+from devteam.benchmark.public import load_task_ids
 from devteam.config import Settings
 from devteam.domain.events import RevisionCreated, TaskSubmitted, read_event
 from devteam.evaluation.manifest import (
+    SweepClosure,
     SweepFileError,
+    closure_sha256,
     load_closure,
     load_manifest,
     manifest_sha256,
 )
-from devteam.orchestrator.launch import database_path
 from devteam.orchestrator.state_machine import Mode, is_final
 from devteam.sandbox.base import Sandbox
 from devteam.sandbox.docker_runner import DockerSandbox, SandboxUnavailable
 from devteam.scoring.harness import run_suites, scoring_limits
 from devteam.scoring.hidden_store import HiddenDataError, HiddenRecord, load_hidden_record
 from devteam.scoring.scores import (
+    PassConditions,
     RevisionKey,
     Scope,
     ScoresDatabaseError,
-    SuiteScore,
     add_result,
-    compare,
+    compare_passes,
     finish_pass,
     finished_passes,
     open_scores,
-    read_pass,
     scores_path,
     start_pass,
 )
 from devteam.storage.artifacts import ArtifactCorruptedError, ArtifactStore
-from devteam.storage.db import connect, migrate
+from devteam.storage.db import SCHEMA_VERSION, connect, schema_version
 from devteam.storage.event_log import Event, EventLog
 from devteam.storage.queries import INTERRUPTED, STATE_AFTER_EVENT
 
+# The run-time database in the state folder. `orchestrator.launch.database_path` names the
+# same file; it is not imported, because it loads the engine and the provider SDK. A unit
+# test keeps the two equal.
+RUN_TIME_DATABASE = "devteam.db"
+LOCK_FILE = "scores.lock"
 PROGRESS_EVERY = 10  # print a progress line after this many scored revisions
+EXIT_DIFFERS = 2  # the pass is complete and counts, but differs from the one before
 EXIT_STOPPED_BY_USER = 130
+NO_IMAGE_YET = "(asked of Docker once the inputs are checked)"
 
 
 class ScoringRefusedError(Exception):
@@ -79,18 +101,37 @@ class ScoringStoppedError(Exception):
     """A pass stopped part way. Its rows stay, but the pass is not complete and never counts."""
 
 
+@dataclass(frozen=True)
+class Target:
+    """What one pass scores: its conditions, and every revision with its code."""
+
+    conditions: PassConditions
+    revisions: list[tuple[RevisionKey, str]]
+
+
+@dataclass(frozen=True)
+class SweepRun:
+    """A run of a sweep as the event log shows it up to the recorded head."""
+
+    key: tuple[int, str, int]  # task id, variant, repetition
+    start: int  # the start number of #91; 1 for a run without one
+    final: bool
+
+
 def score_command(
     *,
     sweep: str | None = None,
     run: str | None = None,
     sandbox: Sandbox | None = None,
-    image: str | None = None,
+    image_check: Callable[[], str] | None = None,
 ) -> int:
     """Run `devteam score` and return its exit code.
 
-    Exactly one of `sweep` (a sweep id) and `run` (a run id). `sandbox` and `image` exist for
-    tests; the command uses Docker and the image it reports. Exit codes: 0 when the pass is
-    complete, 1 when scoring was refused or stopped, 130 when stopped by Ctrl-C.
+    Exactly one of `sweep` (a sweep id) and `run` (a run id). `sandbox` and `image_check`
+    exist for tests. The command uses Docker, and `image_check` asks Docker for the image of
+    the sandbox tag, before the first execution and after the last. Exit codes: 0 when the
+    pass is complete, 2 when it is complete but differs from the previous one, 1 when
+    scoring was refused or stopped, 130 when stopped by Ctrl-C.
     """
     if (sweep is None) == (run is None):
         return _refuse("give either --sweep or --run")
@@ -99,18 +140,20 @@ def score_command(
     except (ValueError, OSError) as error:  # an invalid value, or a .env that cannot be read
         return _refuse(f"could not read the settings: {error}")
     try:
-        scope, target, head, revisions = _what_to_score(settings, sweep, run)
-        records = _hidden_records(revisions)
+        found = _what_to_score(settings, sweep, run)
+        records = _hidden_records(found.revisions)
         if sandbox is None:
-            sandbox = DockerSandbox()
-            image = sandbox.image_ref()  # Docker running and the image built, or refused here
-        if image is None:
-            raise ScoringRefusedError("a sandbox other than Docker needs its image named")
+            sandbox, image_check = DockerSandbox(), _docker_image
+        if image_check is None:
+            raise ScoringRefusedError("a sandbox other than Docker needs an image check")
+        image = image_check()  # Docker running and the image built, or refused here
+        target = Target(found.conditions.model_copy(update={"image": image}), found.revisions)
     except (ScoringRefusedError, SweepFileError, HiddenDataError, SandboxUnavailable) as error:
         return _refuse(str(error))
     try:
-        return _score(settings, scope, target, head, revisions, records, sandbox, image)
-    except ScoresDatabaseError as error:
+        with _lock(settings.state_dir):
+            return _score(settings, target, records, sandbox, image_check)
+    except (ScoringRefusedError, ScoresDatabaseError) as error:
         return _refuse(str(error))
     except ScoringStoppedError as error:
         return _refuse(f"{error}. The pass is not complete and does not count; score again")
@@ -122,53 +165,72 @@ def score_command(
         return EXIT_STOPPED_BY_USER
 
 
-def _what_to_score(
-    settings: Settings, sweep: str | None, run: str | None
-) -> tuple[Scope, str, tuple[int, str], list[tuple[RevisionKey, str]]]:
-    """Check the sweep or run; return its scope, id, event log head and revisions with code.
+def _docker_image() -> str:
+    """Ask Docker now for the image that the sandbox tag names (a new sandbox: no cache)."""
+    return DockerSandbox().image_ref()
 
+
+def _what_to_score(settings: Settings, sweep: str | None, run: str | None) -> Target:
+    """Check the sweep or run and return the conditions and revisions of its pass.
+
+    The image is not known yet: the caller asks Docker once every input has been checked.
     The code of every revision is read here, so a missing or damaged artifact refuses the
     whole command before a pass starts.
     """
     if sweep is not None:
         load_manifest(settings.state_dir, sweep)  # a malformed id or no manifest: refused first
-    database = database_path(settings)
+    database = settings.state_dir / RUN_TIME_DATABASE
     if not database.exists():
         raise ScoringRefusedError(f"there is no run yet: {database} does not exist")
-    with closing(connect(database)) as conn:
-        migrate(conn)
+    scope: Scope
+    with closing(_read_only(database)) as conn:
         log = EventLog(conn)
         events = log.read_all()
-        scope: Scope
         if sweep is not None:
             scope, target = "sweep", sweep
-            head = _check_closed(settings, log, events, sweep)
+            closed = _check_closed(settings, log, events, sweep)
             run_ids = [start.ids.run_id for start in _starts(events) if start.sweep_id == sweep]
         else:
             scope, target = "run", str(run)
             start = _finished_benchmark_run(events, target)
             if start.sweep_id is not None:
-                head = _check_closed(settings, log, events, start.sweep_id)
+                closed = _check_closed(settings, log, events, start.sweep_id)
             else:
-                head = log.head()
+                closed = (_check_outside_a_sweep(log, start), None, None)
             run_ids = [target]
-        artifacts = ArtifactStore(conn)
-        revisions = []
-        for revision in _revisions(events, run_ids):
-            try:
-                revisions.append((revision, artifacts.get_text(revision.code_hash)))
-            except (KeyError, ArtifactCorruptedError):
-                raise ScoringRefusedError(
-                    f"the code of revision {revision.revision} of run {revision.run_id} is "
-                    "missing from the artifact store or does not match its hash"
-                ) from None
-        return scope, target, head, revisions
+        revisions = _with_code(ArtifactStore(conn), _revisions(events, run_ids))
+    head, manifest_hash, closure_hash = closed
+    conditions = PassConditions(
+        scope=scope,
+        target_id=target,
+        head_seq=head[0],
+        head_hash=head[1],
+        image=NO_IMAGE_YET,
+        scoring_timeout_s=scoring_limits(settings).timeout_s,
+        manifest_sha256=manifest_hash,
+        closure_sha256=closure_hash,
+    )
+    return Target(conditions, revisions)
+
+
+def _read_only(database: Path) -> sqlite3.Connection:
+    """Open the run-time database so that nothing can be written to it."""
+    conn = connect(database)
+    conn.execute("PRAGMA query_only = ON")
+    version = schema_version(conn)
+    if version != SCHEMA_VERSION:
+        conn.close()
+        raise ScoringRefusedError(
+            f"{database} has schema version {version}, but the scorer reads version "
+            f"{SCHEMA_VERSION}"
+        )
+    return conn
 
 
 def _check_closed(
     settings: Settings, log: EventLog, events: Sequence[Event], sweep_id: str
-) -> tuple[int, str]:
-    """Return the recorded head of a closed sweep; refuse a sweep that is not closed."""
+) -> tuple[tuple[int, str], str, str]:
+    """Refuse a sweep that is not closed; return its head and the hashes of its two files."""
     manifest = load_manifest(settings.state_dir, sweep_id)
     closure = load_closure(settings.state_dir, sweep_id)
     if closure is None:
@@ -176,7 +238,8 @@ def _check_closed(
             f"sweep {sweep_id} is not closed. Only a closed sweep can be scored: the sweep "
             "runner closes a sweep when every run in its manifest is final"
         )
-    if closure.manifest_sha256 != manifest_sha256(settings.state_dir, sweep_id):
+    manifest_hash = manifest_sha256(settings.state_dir, sweep_id)
+    if closure.manifest_sha256 != manifest_hash:
         raise ScoringRefusedError(f"the manifest of sweep {sweep_id} changed after it was closed")
     if not closure.matches(manifest):
         raise ScoringRefusedError(
@@ -193,6 +256,86 @@ def _check_closed(
     if later:
         raise ScoringRefusedError(
             f"sweep {sweep_id} has events after it was closed, from event {later[0]} on"
+        )
+    _check_counted_runs(closure, _sweep_runs(events, sweep_id, head[0]))
+    return head, manifest_hash, closure_sha256(settings.state_dir, sweep_id)
+
+
+def _sweep_runs(events: Sequence[Event], sweep_id: str, head_seq: int) -> dict[str, SweepRun]:
+    """Return the runs of a sweep in the event log up to the recorded head, by run id."""
+    starts: dict[str, TaskSubmitted] = {}
+    last: dict[str, str] = {}
+    for event in events:
+        if event.seq > head_seq:
+            break
+        if event.event_type == TaskSubmitted.event_type:
+            start = read_event(event)
+            if isinstance(start, TaskSubmitted) and start.sweep_id == sweep_id:
+                starts[start.ids.run_id] = start
+        if event.run_id in starts:
+            last[event.run_id] = event.event_type
+    return {
+        run_id: SweepRun(
+            key=(int(start.ids.task_id), start.variant, start.repetition or 1),
+            # `start` arrives on task_submitted with #91. Before it, every run is start 1.
+            start=getattr(start, "start", None) or 1,
+            final=_is_final(last[run_id]),
+        )
+        for run_id, start in starts.items()
+    }
+
+
+def _check_counted_runs(closure: SweepClosure, runs: dict[str, SweepRun]) -> None:
+    """Refuse a closing record whose counted runs the event log does not bear out."""
+    named = [counted.run_id for counted in closure.runs]
+    twice = sorted({run_id for run_id in named if named.count(run_id) > 1})
+    if twice:
+        raise ScoringRefusedError(f"the closing record names run {twice[0]} for two entries")
+    for counted in closure.runs:
+        entry = (counted.task_id, counted.variant, counted.repetition)
+        where = f"the closing record counts run {counted.run_id} for {_entry_text(entry)}"
+        run = runs.get(counted.run_id)
+        if run is None:
+            raise ScoringRefusedError(f"{where}, but the sweep has no such run")
+        if run.key != entry:
+            raise ScoringRefusedError(f"{where}, but that run is for {_entry_text(run.key)}")
+        if not run.final:
+            raise ScoringRefusedError(f"{where}, but it has no final event before the head")
+        highest = max(other.start for other in runs.values() if other.key == entry)
+        if run.start != highest:
+            raise ScoringRefusedError(
+                f"{where}, but it is start {run.start} and the entry has a start {highest}"
+            )
+
+
+def _entry_text(entry: tuple[int, str, int]) -> str:
+    """Name an entry of a manifest in words."""
+    task_id, variant, repetition = entry
+    return f"task {task_id}, {variant}, repetition {repetition}"
+
+
+def _check_outside_a_sweep(log: EventLog, start: TaskSubmitted) -> tuple[int, str]:
+    """Refuse a run outside a sweep on a task that is not a dev task, or a broken log.
+
+    Outside an official sweep only dev tasks are scored: a score of a held-out or extension
+    task could steer the prompts (AGENTS.md rule 1). Returns the head of the event log.
+    """
+    try:
+        dev = load_task_ids("dev")
+    except (OSError, ValueError) as error:  # missing, not readable, not whole numbers
+        raise ScoringRefusedError(
+            f"cannot check the task against splits/dev.txt: {error}"
+        ) from None
+    if int(start.ids.task_id) not in dev:
+        raise ScoringRefusedError(
+            f"run {start.ids.run_id} is about task {start.ids.task_id}, which is not in "
+            "splits/dev.txt: outside a sweep only dev tasks are scored"
+        )
+    head = log.head()
+    check = log.verify(head)
+    if not check.ok:
+        raise ScoringRefusedError(
+            f"the event log fails its hash check at event {check.bad_seq}: {check.problem}"
         )
     return head
 
@@ -218,33 +361,40 @@ def _finished_benchmark_run(events: Sequence[Event], run_id: str) -> TaskSubmitt
         raise ScoringRefusedError(f"run {run_id} does not start with task_submitted")
     if start.mode != Mode.BENCHMARK.value:
         raise ScoringRefusedError(f"run {run_id} is a product run: it has no hidden tests")
-    state = STATE_AFTER_EVENT.get(own[-1].event_type, INTERRUPTED)
-    if state == INTERRUPTED or not is_final(state, Mode.BENCHMARK):
+    if not start.ids.task_id.isdigit():
+        raise ScoringRefusedError(f"run {run_id} is not about a benchmark task")
+    if not _is_final(own[-1].event_type):
         raise ScoringRefusedError(f"run {run_id} has not finished")
     return start
+
+
+def _is_final(event_type: str) -> bool:
+    """Say whether a benchmark run whose last event is of this type is over."""
+    state = STATE_AFTER_EVENT.get(event_type, INTERRUPTED)
+    return state != INTERRUPTED and is_final(state, Mode.BENCHMARK)
 
 
 def _revisions(events: Sequence[Event], run_ids: Sequence[str]) -> list[RevisionKey]:
     """Return every saved revision of the runs, in the order they were saved."""
     starts = {start.ids.run_id: start for start in _starts(events) if start.ids.run_id in run_ids}
-    revisions = []
+    revisions: list[RevisionKey] = []
+    seen: set[tuple[str, int]] = set()
     for event in events:
         if event.event_type != RevisionCreated.event_type or event.run_id not in starts:
             continue
         saved = read_event(event)
         if not isinstance(saved, RevisionCreated):
             continue
+        if (event.run_id, saved.revision) in seen:
+            raise ScoringRefusedError(f"run {event.run_id} has two revisions {saved.revision}")
+        seen.add((event.run_id, saved.revision))
         start = starts[event.run_id]
-        try:
-            task_id = int(start.ids.task_id)
-        except ValueError:
-            raise ScoringRefusedError(
-                f"run {event.run_id} is not about a benchmark task: its task id is not a number"
-            ) from None
+        if not start.ids.task_id.isdigit():
+            raise ScoringRefusedError(f"run {event.run_id} is not about a benchmark task")
         revisions.append(
             RevisionKey(
                 run_id=event.run_id,
-                task_id=task_id,
+                task_id=int(start.ids.task_id),
                 variant=start.variant,
                 repetition=start.repetition,
                 revision=saved.revision,
@@ -252,6 +402,22 @@ def _revisions(events: Sequence[Event], run_ids: Sequence[str]) -> list[Revision
             )
         )
     return revisions
+
+
+def _with_code(
+    artifacts: ArtifactStore, revisions: Sequence[RevisionKey]
+) -> list[tuple[RevisionKey, str]]:
+    """Pair every revision with its code from the artifact store."""
+    found = []
+    for revision in revisions:
+        try:
+            found.append((revision, artifacts.get_text(revision.code_hash)))
+        except (KeyError, ArtifactCorruptedError):
+            raise ScoringRefusedError(
+                f"the code of revision {revision.revision} of run {revision.run_id} is "
+                "missing from the artifact store or does not match its hash"
+            ) from None
+    return found
 
 
 def _hidden_records(revisions: Sequence[tuple[RevisionKey, str]]) -> dict[int, HiddenRecord]:
@@ -262,70 +428,89 @@ def _hidden_records(revisions: Sequence[tuple[RevisionKey, str]]) -> dict[int, H
     }
 
 
+@contextmanager
+def _lock(state_dir: Path) -> Iterator[None]:
+    """Hold the scorer's lock file while the block runs; refuse if another process holds it."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    path = state_dir / LOCK_FILE
+    try:
+        handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        raise ScoringRefusedError(
+            f"another `devteam score` is running ({path} exists). If none is running, the "
+            "last one stopped without cleaning up: delete the file and score again"
+        ) from None
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
+            file.write(f"{os.getpid()}\n")
+        yield
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def _score(
     settings: Settings,
-    scope: Scope,
-    target: str,
-    head: tuple[int, str],
-    revisions: Sequence[tuple[RevisionKey, str]],
+    target: Target,
     records: dict[int, HiddenRecord],
     sandbox: Sandbox,
-    image: str,
+    image_check: Callable[[], str],
 ) -> int:
-    """Score every revision in a new pass, finish the pass and compare it with the last one."""
+    """Score every revision in a new pass, finish it and compare it with the previous one."""
+    conditions = target.conditions
     limits = scoring_limits(settings)
     path = scores_path(settings)
-    path.parent.mkdir(parents=True, exist_ok=True)
     with closing(open_scores(path)) as scores:
-        earlier = finished_passes(scores, scope, target)
-        pass_id = start_pass(
-            scores,
-            scope=scope,
-            target_id=target,
-            head=head,
-            image=image,
-            scoring_timeout_s=limits.timeout_s,
-        )
-        print(
-            f"pass {pass_id} of {scope} {target}: {len(revisions)} revisions to score", flush=True
-        )
+        earlier = finished_passes(scores, conditions.scope, conditions.target_id)
+        pass_id = start_pass(scores, conditions)
+        what = f"{conditions.scope} {conditions.target_id}"
+        print(f"pass {pass_id} of {what}: {len(target.revisions)} revisions to score", flush=True)
         solved = 0
-        for number, (revision, code) in enumerate(revisions, start=1):
+        for number, (revision, code) in enumerate(target.revisions, start=1):
             try:
                 result = run_suites(code, records[revision.task_id], sandbox, limits)
             except SandboxUnavailable as error:
                 raise ScoringStoppedError(f"Docker failed: {error}") from None
-            if result.image != image:
+            if result.image != conditions.image:
                 raise ScoringStoppedError(
-                    f"the sandbox image changed during the pass: {image} became {result.image}"
+                    f"the sandbox image changed during the pass: {conditions.image} became "
+                    f"{result.image}"
                 )
             add_result(scores, pass_id, revision, result)
             solved += result.solved
             if number % PROGRESS_EVERY == 0:
-                print(f"{number} of {len(revisions)} revisions scored", flush=True)
-        finish_pass(scores, pass_id, len(revisions))
+                print(f"{number} of {len(target.revisions)} revisions scored", flush=True)
+        _check_image_after(conditions.image, image_check)
+        finish_pass(scores, pass_id, len(target.revisions))
         print(
-            f"pass {pass_id} complete: {len(revisions)} revisions scored, {solved} of them pass "
-            f"both hidden suites. Scores: {path}"
+            f"pass {pass_id} complete: {len(target.revisions)} revisions scored, {solved} of "
+            f"them pass both hidden suites. Scores: {path}"
         )
-        if earlier:
-            _print_comparison(
-                read_pass(scores, earlier[-1]), read_pass(scores, pass_id), earlier[-1]
-            )
-    return 0
-
-
-def _print_comparison(
-    earlier: Sequence[SuiteScore], later: Sequence[SuiteScore], earlier_id: int
-) -> None:
-    """Print how this pass differs from the previous complete pass."""
-    differences = compare(earlier, later)
+        if not earlier:
+            return 0
+        differences = compare_passes(scores, earlier[-1], pass_id)
     if not differences:
-        print(f"Same results as pass {earlier_id}.")
-        return
-    print(f"{len(differences)} difference(s) from pass {earlier_id}:")
+        print(f"Same conditions and results as pass {earlier[-1]}.")
+        return 0
+    print(f"{len(differences)} difference(s) from pass {earlier[-1]}:")
     for line in differences:
         print(f"  {line}")
+    return EXIT_DIFFERS
+
+
+def _check_image_after(image: str, image_check: Callable[[], str]) -> None:
+    """Stop the pass if the sandbox tag names another image now than when the pass began.
+
+    The sandbox starts every container by its tag, so a rebuild of the tag during the pass
+    would change the image of the later executions without any report showing it.
+    """
+    try:
+        now = image_check()
+    except SandboxUnavailable as error:
+        raise ScoringStoppedError(f"Docker failed: {error}") from None
+    if now != image:
+        raise ScoringStoppedError(
+            f"the sandbox image changed during the pass: {image} became {now}"
+        )
 
 
 def _refuse(message: str) -> int:
