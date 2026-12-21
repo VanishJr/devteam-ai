@@ -1,20 +1,27 @@
 """The frozen task lists in splits/ match their recorded hashes (backlog B-01).
 
-The lists are sampled once and never changed (AGENTS.md rule 7). The freeze (backlog B-09)
-commits them together with `splits/SHA256SUMS`, written by:
+The lists are sampled once and never changed (AGENTS.md rule 7). The freeze (backlog B-09,
+`devteam data freeze`) writes them together with `splits/SHA256SUMS`, which holds what
 
-    cd splits && shasum -a 256 heldout_100.txt dev.txt extension.txt > SHA256SUMS
+    cd splits && shasum -a 256 heldout_100.txt dev.txt extension.txt
+
+prints, and they are committed in one commit.
 
 This test runs with every `uv run pytest`, locally and in CI. Before the freeze there are
 no lists and no record, and it passes. Afterwards it fails if a list changed, if a list or
 the record is missing, if the record names another file or a list twice, or if a line of
 the record is not a hash and a file name. Blank lines in the record are skipped.
 
+The hashes are taken over the bytes, so a list checked out with Windows line ends would
+fail. `.gitattributes` keeps Unix line ends in splits/, and a test here checks that it does.
+
 The test reads the list files only to hash them. It never looks at a task.
 """
 
 import hashlib
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -173,3 +180,21 @@ def test_a_line_that_is_not_a_hash_and_a_name_is_reported(tmp_path: Path, line: 
         "SHA256SUMS line 3 is not a hash and a file name",
         "extension.txt has no recorded hash",
     ]
+
+
+def test_git_checks_the_lists_out_with_unix_line_ends() -> None:
+    git = shutil.which("git")
+    repository = SPLITS.parent
+    if git is None or not (repository / ".git").exists():
+        pytest.skip("needs git and a clone of the repository")
+    paths = [f"splits/{name}" for name in (*LIST_NAMES, RECORD_NAME)]
+
+    result = subprocess.run(  # noqa: S603 - git, not model-written code
+        [git, "check-attr", "eol", "--", *paths],
+        cwd=repository,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert result.stdout.splitlines() == [f"{path}: eol: lf" for path in paths]
