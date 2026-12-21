@@ -75,6 +75,8 @@ uv run devteam data fetch    # download MBPP and MBPP+ into data/raw/ (gitignore
 uv run devteam data split    # write public and hidden records into data/public/, data/hidden/
 uv run devteam data split --force  # replace an earlier split; audit its sweeps first
 uv run devteam preflight     # check every reference solution (Docker, after the split)
+uv run devteam data freeze   # draw the task lists into splits/ once (after preflight)
+uv run devteam data freeze --folder DIR   # the same draw into an empty folder, to compare
 uv run pytest -m docker      # only the sandbox tests with real containers (needs Docker)
 docker build --tag devteam-sandbox:3 src/devteam/sandbox/image   # build the sandbox image
 uv run devteam serve         # dashboard on http://127.0.0.1:8000

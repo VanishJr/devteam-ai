@@ -84,3 +84,7 @@ what agents may see (task text and function signature) to `data/public/`, and th
 reference solutions, each record with a leak marker, to `data/hidden/`. A second split draws new
 markers, so it refuses to replace hidden records unless it is run with `--force`; run the leak
 audit of every sweep made with the earlier records first. See the license review in the proposal.
+
+After the reference check (`uv run devteam preflight`), `uv run devteam data freeze` draws the
+held-out, dev and extension lists once and writes them, task IDs only, to `splits/` (see
+[splits/README.md](splits/README.md)).
