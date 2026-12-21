@@ -12,6 +12,8 @@ import hashlib
 import math
 import os
 import sqlite3
+import subprocess
+import sys
 import threading
 from collections.abc import Sequence
 from contextlib import closing
@@ -20,7 +22,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from devteam.benchmark import public
 from devteam.config import Settings
+from devteam.domain.events import (
+    EventIds,
+    RevisionCreated,
+    RunReadyForReview,
+    TaskSubmitted,
+)
 from devteam.domain.models import (
     CodeRevision,
     ExecutionReport,
@@ -54,10 +63,12 @@ from devteam.scoring.scores import (
     compare,
     finished_passes,
     open_scores,
+    read_conditions,
     read_pass,
     scores_path,
 )
-from devteam.storage.db import connect
+from devteam.storage.artifacts import ArtifactStore
+from devteam.storage.db import connect, migrate
 from devteam.storage.event_log import EventLog
 
 pytestmark = pytest.mark.usefixtures("run_process")
@@ -197,7 +208,7 @@ class World(SimpleNamespace):
 
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
-    """Settings from the environment only, and public and hidden records of the dev tasks."""
+    """Settings from the environment only, public and hidden records, a made-up dev list."""
     monkeypatch.setitem(Settings.model_config, "env_file", None)
     monkeypatch.setitem(hidden_store.HiddenDataSettings.model_config, "env_file", None)
     for name in list(os.environ):
@@ -207,8 +218,11 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setenv("DEVTEAM_STATE_DIR", str(found.state))
     monkeypatch.setenv("DEVTEAM_PUBLIC_DATA_DIR", str(found.public))
     monkeypatch.setenv("DEVTEAM_HIDDEN_DATA_DIR", str(found.hidden))
-    for folder in (found.public, found.hidden):
+    splits = tmp_path / "splits"
+    for folder in (found.public, found.hidden, splits):
         folder.mkdir()
+    monkeypatch.setattr(public, "SPLITS_DIR", splits)
+    (splits / "dev.txt").write_text("".join(f"{task_id}\n" for task_id in DEV), "utf-8")
     for task_id in DEV:
         task = PublicTask(
             task_id=task_id,
@@ -237,32 +251,23 @@ def make_engine(sandbox: LoadingSandbox | None = None) -> Engine:
     )
 
 
-def write_sweep_file(world: World, name: str, model) -> Path:
+def write_sweep_file(world: World, name: str, model, sweep_id: str = SWEEP_ID) -> Path:
     """Write a sweep file as the sweep runner does: indented JSON, `\\n` line ends."""
-    path = sweep_folder(world.state, SWEEP_ID) / name
+    path = sweep_folder(world.state, sweep_id) / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(model.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n")
     return path
 
 
-def make_sweep(world: World, sandbox: LoadingSandbox | None = None, *, close: bool = True) -> str:
-    """Run a sweep over the dev list, one variant, two repetitions, and close it.
-
-    The manifest is written first; the engine then runs its entries in order. If a run is
-    interrupted, the sweep stops there and stays open. Returns the sweep id.
-    """
-    entries = [
-        ManifestEntry(task_id=task_id, variant="single-oneshot", repetition=repetition)
-        for repetition in (1, 2)
-        for task_id in DEV
-    ]
-    manifest = SweepManifest(
-        sweep_id=SWEEP_ID,
+def manifest_of(sweep_id: str, task_ids: list[int], repetitions: int) -> SweepManifest:
+    """A manifest of one variant over `task_ids`, repetition by repetition."""
+    return SweepManifest(
+        sweep_id=sweep_id,
         created_at="2026-12-21T15:00:00.000000+00:00",
         task_list="dev",
-        task_ids=DEV,
+        task_ids=task_ids,
         variants=["single-oneshot"],
-        repetitions=2,
+        repetitions=repetitions,
         seed=3,
         model="claude-haiku-5-5",
         effort="medium",
@@ -270,39 +275,109 @@ def make_sweep(world: World, sandbox: LoadingSandbox | None = None, *, close: bo
         concurrency=1,
         max_sweep_usd="25",
         cost_bound_usd="0.09",
-        entries=entries,
+        entries=[
+            ManifestEntry(task_id=task_id, variant="single-oneshot", repetition=repetition)
+            for repetition in range(1, repetitions + 1)
+            for task_id in task_ids
+        ],
     )
-    manifest_path = write_sweep_file(world, MANIFEST_FILE, manifest)
+
+
+def close_sweep(world: World, manifest: SweepManifest, runs: list[CountedRun]) -> None:
+    """Write the closing record as the sweep runner does after the last run."""
+    folder = sweep_folder(world.state, manifest.sweep_id)
+    with closing(connect(database_path(Settings()))) as conn:
+        head_seq, head_hash = EventLog(conn).head()
+    closure = SweepClosure(
+        sweep_id=manifest.sweep_id,
+        manifest_sha256=hashlib.sha256((folder / MANIFEST_FILE).read_bytes()).hexdigest(),
+        head_seq=head_seq,
+        head_hash=head_hash,
+        closed_at="2026-12-21T15:05:00.000000+00:00",
+        runs=runs,
+    )
+    write_sweep_file(world, CLOSED_FILE, closure, manifest.sweep_id)
+
+
+def make_sweep(
+    world: World,
+    sandbox: LoadingSandbox | None = None,
+    *,
+    close: bool = True,
+    sweep_id: str = SWEEP_ID,
+    start_again: bool = False,
+) -> str:
+    """Run a sweep over the dev list, one variant, two repetitions, and close it.
+
+    The manifest is written first; the engine then runs its entries in order. If a run is
+    interrupted, the sweep stops there and stays open, unless `start_again`: then the entry
+    is started again once under the same key, as `devteam eval --resume` does after a fix.
+    Returns the sweep id.
+    """
+    manifest = manifest_of(sweep_id, DEV, 2)
+    write_sweep_file(world, MANIFEST_FILE, manifest, sweep_id)
     engine = make_engine(sandbox)
     runs = []
-    for entry in entries:
+    for entry in manifest.entries:
         task = PublicTask.model_validate_json((world.public / f"{entry.task_id}.json").read_text())
+        arguments = {"sweep_id": sweep_id, "variant": entry.variant, "repetition": entry.repetition}
         try:
-            run_id = engine.run_in_sweep(
-                task, sweep_id=SWEEP_ID, variant=entry.variant, repetition=entry.repetition
-            )
+            run_id = engine.run_in_sweep(task, **arguments)
         except RunInterruptedError:
-            return SWEEP_ID  # the sweep stops at the first failure and stays open
+            if not start_again:
+                return sweep_id  # the sweep stops at the first failure and stays open
+            run_id = engine.run_in_sweep(task, **arguments)
         runs.append(CountedRun(**entry.model_dump(), run_id=run_id))
     if close:
-        with closing(connect(database_path(Settings()))) as conn:
-            head_seq, head_hash = EventLog(conn).head()
-        closure = SweepClosure(
-            sweep_id=SWEEP_ID,
-            manifest_sha256=hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
-            head_seq=head_seq,
-            head_hash=head_hash,
-            closed_at="2026-12-21T15:05:00.000000+00:00",
-            runs=runs,
-        )
-        write_sweep_file(world, CLOSED_FILE, closure)
-    return SWEEP_ID
+        close_sweep(world, manifest, runs)
+    return sweep_id
+
+
+def hand_written_run(sweep_id: str, task_id: int, codes: list[str], numbers: list[int]) -> str:
+    """Write a finished run of a sweep event by event, with one revision per code.
+
+    The engine of v0.1 writes one revision per run; the loop of B-22 writes several. This
+    run stands in for one of those: its revisions carry `numbers`, the last one is final.
+    """
+    run_id = f"hand-written-{task_id}"
+    ids = EventIds(
+        project_id=sweep_id, task_id=str(task_id), attempt_id=f"a-{run_id}", run_id=run_id
+    )
+    with closing(connect(database_path(Settings()))) as conn:
+        migrate(conn)
+        log, store = EventLog(conn), ArtifactStore(conn)
+        task_hash = store.put(f'{{"task": {task_id}}}')
+        events = [
+            TaskSubmitted(
+                ids=ids,
+                task_hash=task_hash,
+                variant="single-oneshot",
+                mode="benchmark",
+                sweep_id=sweep_id,
+                repetition=1,
+            )
+        ]
+        for number, code in zip(numbers, codes, strict=True):
+            code_hash = store.put(code, llm_call_id=f"call-{run_id}-{number}")
+            events.append(
+                RevisionCreated(
+                    ids=ids,
+                    revision=number,
+                    code_hash=code_hash,
+                    llm_call_id=f"call-{run_id}-{number}",
+                    tokens_used=100 * number,
+                )
+            )
+        events.append(RunReadyForReview(ids=ids, revision=numbers[-1]))
+        for event in events:
+            log.append(**event.log_arguments())
+    return run_id
 
 
 def score(sandbox: JudgingSandbox | None = None, **target) -> int:
     """Score a sweep or a run with the judging sandbox."""
     sandbox = sandbox or JudgingSandbox()
-    return scorer.score_command(sandbox=sandbox, image=sandbox.image, **target)
+    return scorer.score_command(sandbox=sandbox, image_check=lambda: sandbox.image, **target)
 
 
 def scores_db() -> sqlite3.Connection:
@@ -561,7 +636,7 @@ def test_scoring_a_sweep_twice_gives_identical_results(world: World, capsys) -> 
     assert exit_code == 0
     assert first == second
     assert compare(first, second) == []
-    assert "Same results as pass 1." in capsys.readouterr().out
+    assert "Same conditions and results as pass 1." in capsys.readouterr().out
 
 
 def test_a_difference_between_two_passes_is_printed(world: World, capsys) -> None:
@@ -569,9 +644,10 @@ def test_a_difference_between_two_passes_is_printed(world: World, capsys) -> Non
     score(sweep=sweep_id)
     capsys.readouterr()
 
-    score(JudgingSandbox(flip=True), sweep=sweep_id)
+    exit_code = score(JudgingSandbox(flip=True), sweep=sweep_id)
 
     out = capsys.readouterr().out
+    assert exit_code == scorer.EXIT_DIFFERS
     assert "12 difference(s) from pass 1:" in out
     assert "passed: True -> False" in out and "passed: False -> True" in out
 
@@ -594,16 +670,34 @@ def test_a_docker_failure_stops_the_pass_and_it_does_not_count(world: World, cap
     assert complete == [2]  # pass 1 stopped part way and never counts
 
 
-def test_an_image_that_changes_during_the_pass_stops_it(world: World, capsys) -> None:
+def test_a_report_from_another_image_stops_the_pass(world: World, capsys) -> None:
     sweep_id = make_sweep(world)
     sandbox = JudgingSandbox(image="devteam-sandbox:3@sha256:other")
 
-    exit_code = scorer.score_command(sweep=sweep_id, sandbox=sandbox, image=IMAGE)
+    exit_code = scorer.score_command(sweep=sweep_id, sandbox=sandbox, image_check=lambda: IMAGE)
 
     with closing(scores_db()) as conn:
         complete = finished_passes(conn, "sweep", sweep_id)
     assert exit_code == 1
     assert "the sandbox image changed during the pass" in capsys.readouterr().err
+    assert complete == []
+
+
+def test_a_tag_rebuilt_during_the_pass_stops_it(world: World, capsys) -> None:
+    # Every report names the image of the start, as the real sandbox does: it keeps the
+    # image it looked up first. Only asking Docker again at the end shows the rebuild.
+    sweep_id = make_sweep(world)
+    answers = iter([IMAGE, "devteam-sandbox:3@sha256:rebuilt"])
+
+    exit_code = scorer.score_command(
+        sweep=sweep_id, sandbox=JudgingSandbox(), image_check=lambda: next(answers)
+    )
+
+    with closing(scores_db()) as conn:
+        complete = finished_passes(conn, "sweep", sweep_id)
+    message = capsys.readouterr().err
+    assert exit_code == 1
+    assert f"{IMAGE} became devteam-sandbox:3@sha256:rebuilt" in message
     assert complete == []
 
 
@@ -688,6 +782,429 @@ def test_a_malformed_sweep_id_is_refused(world: World, sweep_id: str, capsys) ->
 
     assert score(sweep=sweep_id) == 1
     assert "is not a sweep id" in capsys.readouterr().err
+
+
+# --- Review of #90: which runs and revisions are scored ---
+
+
+def test_only_the_runs_of_the_scored_sweep_are_scored(world: World) -> None:
+    other = "sweep-20261221T150000Z-0000000b"
+    sweep_id = make_sweep(world)
+    make_sweep(world, sweep_id=other)  # a second sweep in the same database
+    task = PublicTask.model_validate_json((world.public / "11.json").read_text("utf-8"))
+    outside = make_engine().run_public_task(task)  # and a run outside any sweep
+
+    score(sweep=sweep_id)
+
+    with closing(scores_db()) as conn:
+        rows = read_pass(conn, 1)
+    closure = load_closure(world.state, sweep_id)
+    scored = {row.revision.run_id for row in rows}
+    assert scored == {run.run_id for run in closure.runs}
+    assert outside not in scored
+    assert not scored & {run.run_id for run in load_closure(world.state, other).runs}
+
+
+def test_every_revision_of_a_run_is_scored(world: World) -> None:
+    manifest = manifest_of(SWEEP_ID, [11], 1)
+    write_sweep_file(world, MANIFEST_FILE, manifest)
+    codes = ["def f():\n    return 'WRONG'\n", "def f():\n    return 'CORRECT'\n"]
+    run_id = hand_written_run(SWEEP_ID, 11, codes, [1, 2])
+    close_sweep(
+        world,
+        manifest,
+        [CountedRun(task_id=11, variant="single-oneshot", repetition=1, run_id=run_id)],
+    )
+
+    exit_code = score(sweep=SWEEP_ID)
+
+    with closing(scores_db()) as conn:
+        rows = read_pass(conn, 1)
+    assert exit_code == 0
+    assert [(row.revision.revision, row.suite, row.passed) for row in rows] == [
+        (1, "asserts", False),
+        (1, "plus", False),
+        (2, "asserts", True),
+        (2, "plus", True),
+    ]
+
+
+def test_an_interrupted_run_of_a_closed_sweep_is_scored_too(world: World) -> None:
+    # The load check of the second run fails after its revision is saved; the entry is
+    # started again under the same key, as a resumed sweep does, and that run counts.
+    sweep_id = make_sweep(world, LoadingSandbox(fail_calls=[2]), start_again=True)
+
+    score(sweep=sweep_id)
+
+    with closing(scores_db()) as conn:
+        rows = read_pass(conn, 1)
+    counted = {run.run_id for run in load_closure(world.state, sweep_id).runs}
+    scored = {row.revision.run_id for row in rows}
+    assert len(scored) == 7  # the six counted runs and the interrupted one
+    assert len(scored - counted) == 1
+
+
+def test_two_revisions_with_one_number_are_refused_before_a_pass_starts(
+    world: World, capsys
+) -> None:
+    manifest = manifest_of(SWEEP_ID, [11], 1)
+    write_sweep_file(world, MANIFEST_FILE, manifest)
+    run_id = hand_written_run(SWEEP_ID, 11, ["def f():\n    pass\n"] * 2, [1, 1])
+    close_sweep(
+        world,
+        manifest,
+        [CountedRun(task_id=11, variant="single-oneshot", repetition=1, run_id=run_id)],
+    )
+
+    exit_code = score(sweep=SWEEP_ID)
+
+    assert exit_code == 1
+    assert f"run {run_id} has two revisions 1" in capsys.readouterr().err
+    assert not scores_path(Settings()).exists()
+
+
+# --- Review of #90: the counted runs of the closing record ---
+
+
+def forge_counted_runs(world: World, change) -> None:
+    """Rewrite the counted runs of the closing record of `SWEEP_ID`."""
+    closure = load_closure(world.state, SWEEP_ID)
+    runs = change(closure.model_dump()["runs"])
+    write_sweep_file(world, CLOSED_FILE, SweepClosure(**(closure.model_dump() | {"runs": runs})))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (
+            lambda runs: [runs[0] | {"run_id": "no-such-run"}, *runs[1:]],
+            "the sweep has no such run",
+        ),
+        (
+            lambda runs: [run | {"run_id": runs[0]["run_id"]} for run in runs],
+            "for two entries",
+        ),
+        (
+            lambda runs: [
+                runs[1] | {"task_id": runs[0]["task_id"]},
+                runs[0] | {"task_id": runs[1]["task_id"]},
+                *runs[2:],
+            ],
+            "but that run is for task",
+        ),
+    ],
+)
+def test_a_closing_record_that_the_event_log_does_not_bear_out_is_refused(
+    world: World, change, message: str, capsys
+) -> None:
+    make_sweep(world)
+    forge_counted_runs(world, change)
+
+    exit_code = score(sweep=SWEEP_ID)
+
+    assert exit_code == 1
+    assert message in capsys.readouterr().err
+    assert not scores_path(Settings()).exists()
+
+
+def test_a_counted_run_without_a_final_event_is_refused(world: World, capsys) -> None:
+    make_sweep(world, LoadingSandbox(fail_calls=[2]), start_again=True)
+    interrupted = next(
+        run_id
+        for run_id in {event.run_id for event in _events() if event.run_id}
+        if run_id not in {run.run_id for run in load_closure(world.state, SWEEP_ID).runs}
+    )
+    forge_counted_runs(world, lambda runs: [runs[0], runs[1] | {"run_id": interrupted}, *runs[2:]])
+
+    exit_code = score(sweep=SWEEP_ID)
+
+    assert exit_code == 1
+    assert "has no final event before the head" in capsys.readouterr().err
+
+
+def test_the_counted_run_must_have_the_highest_start_number() -> None:
+    # A voided run starts again with the next start number (#91): the run that counts is the
+    # final run of the highest start. Checked on the rule itself until #91 is merged.
+    entry = (11, "single-oneshot", 1)
+    runs = {
+        "first": scorer.SweepRun(key=entry, start=1, final=True),
+        "again": scorer.SweepRun(key=entry, start=2, final=True),
+    }
+    counted = CountedRun(task_id=11, variant="single-oneshot", repetition=1, run_id="first")
+    closure = SweepClosure(
+        sweep_id=SWEEP_ID,
+        manifest_sha256="a" * 64,
+        head_seq=1,
+        head_hash="b" * 64,
+        closed_at="2026-12-21T15:05:00.000000+00:00",
+        runs=[counted],
+    )
+
+    with pytest.raises(
+        scorer.ScoringRefusedError, match="it is start 1 and the entry has a start 2"
+    ):
+        scorer._check_counted_runs(closure, runs)
+    scorer._check_counted_runs(
+        closure.model_copy(update={"runs": [counted.model_copy(update={"run_id": "again"})]}), runs
+    )
+
+
+def test_a_closing_record_of_another_sweep_is_refused(world: World, capsys) -> None:
+    make_sweep(world)
+    closure = load_closure(world.state, SWEEP_ID)
+    other = closure.model_copy(update={"sweep_id": "sweep-20261221T150000Z-0000000b"})
+    write_sweep_file(world, CLOSED_FILE, other)
+
+    exit_code = score(sweep=SWEEP_ID)
+
+    assert exit_code == 1
+    assert "is of another sweep" in capsys.readouterr().err
+
+
+def test_a_pass_records_the_hashes_of_the_files_that_closed_the_sweep(world: World) -> None:
+    sweep_id = make_sweep(world)
+    folder = sweep_folder(world.state, sweep_id)
+
+    score(sweep=sweep_id)
+
+    with closing(scores_db()) as conn:
+        conditions = read_conditions(conn, 1)
+    closure = load_closure(world.state, sweep_id)
+    assert (
+        conditions.manifest_sha256
+        == hashlib.sha256((folder / MANIFEST_FILE).read_bytes()).hexdigest()
+    )
+    assert (
+        conditions.closure_sha256 == hashlib.sha256((folder / CLOSED_FILE).read_bytes()).hexdigest()
+    )
+    assert (conditions.head_seq, conditions.head_hash) == (closure.head_seq, closure.head_hash)
+    assert (conditions.image, conditions.scoring_timeout_s) == (IMAGE, 60)
+
+
+# --- Review of #90: comparing passes ---
+
+
+def test_passes_under_other_conditions_are_reported_as_different(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    sweep_id = make_sweep(world)
+    score(sweep=sweep_id)
+    monkeypatch.setenv("DEVTEAM_SCORING_TIMEOUT_S", "7")
+    capsys.readouterr()
+
+    exit_code = score(JudgingSandbox(image="devteam-sandbox:3@sha256:other"), sweep=sweep_id)
+
+    out = capsys.readouterr().out
+    assert exit_code == scorer.EXIT_DIFFERS
+    assert "pass condition scoring_timeout_s: 60.0 -> 7.0" in out
+    assert f"pass condition image: {IMAGE} -> devteam-sandbox:3@sha256:other" in out
+    assert "Same" not in out
+
+
+def test_other_outcomes_with_the_same_verdict_are_a_difference(world: World, capsys) -> None:
+    sweep_id = make_sweep(world)
+    score(sweep=sweep_id)
+    capsys.readouterr()
+
+    class Erroring(JudgingSandbox):
+        def execute(self, code, tests, limits):
+            report = super().execute(code, tests, limits)
+            results = [
+                result.model_copy(update={"outcome": "error"})
+                if result.outcome == "fail"
+                else result
+                for result in report.results
+            ]
+            return report.model_copy(update={"results": results})
+
+    exit_code = score(Erroring(), sweep=sweep_id)
+
+    out = capsys.readouterr().out
+    assert exit_code == scorer.EXIT_DIFFERS
+    assert "outcomes: ['fail', 'fail'] -> ['error', 'error']" in out
+    assert "passed:" not in out
+
+
+def test_a_pass_is_compared_with_the_previous_complete_pass_of_the_same_sweep(
+    world: World, capsys
+) -> None:
+    sweep_id = make_sweep(world)
+    other = make_sweep(world, sweep_id="sweep-20261221T150000Z-0000000b")
+    score(sweep=sweep_id)  # pass 1
+    score(JudgingSandbox(flip=True), sweep=sweep_id)  # pass 2: differs from pass 1
+    score(sweep=other)  # pass 3: another sweep
+    score(JudgingSandbox(fail_at=1), sweep=sweep_id)  # pass 4: stopped, never complete
+    capsys.readouterr()
+
+    exit_code = score(JudgingSandbox(flip=True), sweep=sweep_id)  # pass 5: as pass 2
+
+    assert exit_code == 0
+    assert "Same conditions and results as pass 2." in capsys.readouterr().out
+
+
+# --- Review of #90: a run outside a sweep ---
+
+
+def test_a_run_outside_a_sweep_must_be_about_a_dev_task(world: World, capsys) -> None:
+    task = PublicTask.model_validate_json((world.public / "12.json").read_text("utf-8"))
+    run_id = make_engine().run_public_task(task)
+    public.SPLITS_DIR.joinpath("dev.txt").write_text("11\n13\n", "utf-8")
+
+    exit_code = score(run=run_id)
+
+    assert exit_code == 1
+    assert "which is not in splits/dev.txt" in capsys.readouterr().err
+
+
+def test_a_run_outside_a_sweep_is_refused_without_the_dev_list(world: World, capsys) -> None:
+    task = PublicTask.model_validate_json((world.public / "11.json").read_text("utf-8"))
+    run_id = make_engine().run_public_task(task)
+    public.SPLITS_DIR.joinpath("dev.txt").unlink()
+
+    exit_code = score(run=run_id)
+
+    assert exit_code == 1
+    assert "cannot check the task against splits/dev.txt" in capsys.readouterr().err
+
+
+def test_a_run_outside_a_sweep_in_a_broken_event_log_is_refused(world: World, capsys) -> None:
+    task = PublicTask.model_validate_json((world.public / "11.json").read_text("utf-8"))
+    run_id = make_engine().run_public_task(task)
+    with closing(connect(database_path(Settings()))) as conn:  # an edit outside the app
+        conn.execute("DROP TRIGGER events_no_update")
+        conn.execute("UPDATE events SET created_at = 'edited' WHERE seq = 1")
+
+    exit_code = score(run=run_id)
+
+    assert exit_code == 1
+    assert "the event log fails its hash check at event 1" in capsys.readouterr().err
+
+
+# --- Review of #90: refusals instead of tracebacks ---
+
+
+def test_a_sweep_file_that_cannot_be_read_is_refused(world: World, capsys) -> None:
+    make_sweep(world)
+    closed = sweep_folder(world.state, SWEEP_ID) / CLOSED_FILE
+    closed.unlink()
+    closed.mkdir()  # a folder where the file should be
+
+    exit_code = score(sweep=SWEEP_ID)
+
+    assert exit_code == 1
+    assert "closed.json" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'{{"{SECRET}": 1}}',
+        f'{{"sweep_id": "x", "runs": [{{"{SECRET}": 1}}]}}',
+    ],
+)
+def test_an_unknown_key_of_a_sweep_file_is_not_quoted(world: World, text: str, capsys) -> None:
+    make_sweep(world)
+    (sweep_folder(world.state, SWEEP_ID) / CLOSED_FILE).write_text(text, "utf-8")
+
+    exit_code = score(sweep=SWEEP_ID)
+
+    message = capsys.readouterr().err
+    assert exit_code == 1
+    assert "(unknown field)" in message
+    assert SECRET not in message
+
+
+# --- Review of #90: the scores database and the run-time database ---
+
+
+def test_no_row_of_the_scores_database_can_be_replaced(world: World) -> None:
+    sweep_id = make_sweep(world)
+    score(JudgingSandbox(fail_at=3), sweep=sweep_id)  # pass 1 stops with the rows of revision 1
+    score(sweep=sweep_id)  # pass 2 is complete
+
+    with closing(scores_db()) as conn:
+        row = conn.execute("SELECT * FROM suite_scores WHERE pass_id = 1 LIMIT 1").fetchone()
+        columns = ", ".join(row.keys())
+        marks = ", ".join("?" for _ in row.keys())
+        for statement, values in (
+            (f"INSERT OR REPLACE INTO suite_scores ({columns}) VALUES ({marks})", tuple(row)),
+            ("INSERT OR REPLACE INTO finished_passes VALUES (2, 0, 'now')", ()),
+            ("INSERT OR REPLACE INTO passes SELECT * FROM passes WHERE pass_id = 1", ()),
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+                conn.execute(statement, values)
+
+
+def test_a_finished_pass_takes_no_further_row(world: World) -> None:
+    sweep_id = make_sweep(world)
+    score(sweep=sweep_id)
+
+    with closing(scores_db()) as conn:
+        row = dict(conn.execute("SELECT * FROM suite_scores LIMIT 1").fetchone())
+        row["revision"] = 99
+        marks = ", ".join("?" for _ in row)
+        with pytest.raises(sqlite3.IntegrityError, match="the pass is finished"):
+            conn.execute(
+                f"INSERT INTO suite_scores ({', '.join(row)}) VALUES ({marks})", tuple(row.values())
+            )
+
+
+def test_scoring_does_not_change_the_run_time_database(world: World) -> None:
+    sweep_id = make_sweep(world)
+    database = database_path(Settings())
+    before = database.read_bytes()
+
+    score(sweep=sweep_id)
+
+    assert database.read_bytes() == before
+
+
+def test_the_run_time_database_is_opened_read_only(world: World) -> None:
+    make_sweep(world)
+
+    with closing(scorer._read_only(database_path(Settings()))) as conn:
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            conn.execute("CREATE TABLE written_by_the_scorer (x)")
+
+
+def test_a_second_scorer_is_refused_while_the_lock_is_held(world: World, capsys) -> None:
+    sweep_id = make_sweep(world)
+    lock = world.state / scorer.LOCK_FILE
+    lock.write_text("4242\n", "utf-8")  # another devteam score is running
+    sandbox = JudgingSandbox()
+
+    exit_code = score(sandbox, sweep=sweep_id)
+
+    assert exit_code == 1
+    assert "another `devteam score` is running" in capsys.readouterr().err
+    assert sandbox.calls == []
+    assert lock.exists()  # the lock of the other process is left alone
+    lock.unlink()
+    assert score(sweep=sweep_id) == 0
+    assert not lock.exists()  # a pass removes its own lock
+
+
+def test_the_scorer_reads_the_database_that_the_engine_writes(world: World) -> None:
+    from devteam.orchestrator import launch
+
+    settings = Settings()
+    assert settings.state_dir / scorer.RUN_TIME_DATABASE == launch.database_path(settings)
+
+
+def test_the_scoring_process_loads_no_engine_agent_or_provider_sdk() -> None:
+    script = (
+        "import sys\n"
+        "import devteam.scoring.scorer\n"
+        "loaded = [name for name in sys.modules if name.startswith(('devteam.orchestrator.launch', "
+        "'devteam.orchestrator.engine', 'devteam.agents', 'devteam.llm', 'anthropic'))]\n"
+        "print(sorted(loaded))\n"
+    )
+
+    result = subprocess.run(  # noqa: S603 - our own code, not model-written code
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
+
+    assert result.stdout.strip() == "[]"
 
 
 def _events() -> list:

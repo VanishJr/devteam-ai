@@ -16,7 +16,7 @@ the rows it wrote, but without that row it does not count. The protocol scores a
 twice and compares the passes (section 10); `compare` lists every difference.
 
 History is append-only, as in the run-time database: every table rejects UPDATE, DELETE
-and an INSERT that would replace a row.
+and an INSERT that would replace a row, and a finished pass takes no further row.
 
 Requirements (docs/requirements.md): F8, N4, N7.
 """
@@ -38,7 +38,8 @@ SCORES_DATABASE = "scores.db"
 SCHEMA_VERSION = 1
 Scope = Literal["sweep", "run"]
 
-SCHEMA = """
+SCHEMA = (
+    """
 CREATE TABLE passes (
     pass_id           INTEGER PRIMARY KEY,   -- 1, 2, 3, ...
     scope             TEXT NOT NULL CHECK (scope IN ('sweep', 'run')),
@@ -47,7 +48,12 @@ CREATE TABLE passes (
     head_hash         TEXT NOT NULL CHECK (length(head_hash) = 64),
     image             TEXT NOT NULL CHECK (image <> ''),       -- sandbox image tag and ID
     scoring_timeout_s REAL NOT NULL CHECK (scoring_timeout_s > 0),
-    started_at        TEXT NOT NULL
+    -- The files that made the sweep closed, as they were scored. NULL for a run outside a
+    -- sweep. A later change of which run counts shows as a different hash.
+    manifest_sha256   TEXT CHECK (manifest_sha256 IS NULL OR length(manifest_sha256) = 64),
+    closure_sha256    TEXT CHECK (closure_sha256 IS NULL OR length(closure_sha256) = 64),
+    started_at        TEXT NOT NULL,
+    CHECK ((manifest_sha256 IS NULL) = (closure_sha256 IS NULL))
 ) STRICT;
 
 CREATE TABLE suite_scores (
@@ -72,8 +78,9 @@ CREATE TABLE finished_passes (
     scored_revisions  INTEGER NOT NULL CHECK (scored_revisions >= 0),
     finished_at       TEXT NOT NULL
 ) STRICT;
-""" + "".join(
-    f"""
+"""
+    + "".join(
+        f"""
 CREATE TRIGGER {table}_no_update BEFORE UPDATE ON {table}
 BEGIN
     SELECT RAISE(ABORT, '{table} is append-only: UPDATE is not allowed');
@@ -90,15 +97,23 @@ BEGIN
     SELECT RAISE(ABORT, '{table} is append-only: an existing row cannot be replaced');
 END;
 """
-    for table, key in (
-        ("passes", "pass_id = NEW.pass_id"),
-        (
-            "suite_scores",
-            "pass_id = NEW.pass_id AND run_id = NEW.run_id AND revision = NEW.revision "
-            "AND suite = NEW.suite",
-        ),
-        ("finished_passes", "pass_id = NEW.pass_id"),
+        for table, key in (
+            ("passes", "pass_id = NEW.pass_id"),
+            (
+                "suite_scores",
+                "pass_id = NEW.pass_id AND run_id = NEW.run_id AND revision = NEW.revision "
+                "AND suite = NEW.suite",
+            ),
+            ("finished_passes", "pass_id = NEW.pass_id"),
+        )
     )
+    + """
+CREATE TRIGGER suite_scores_of_a_finished_pass BEFORE INSERT ON suite_scores
+WHEN EXISTS (SELECT 1 FROM finished_passes WHERE pass_id = NEW.pass_id)
+BEGIN
+    SELECT RAISE(ABORT, 'suite_scores: the pass is finished, no row can be added to it');
+END;
+"""
 )
 
 
@@ -144,39 +159,64 @@ def open_scores(path: Path) -> sqlite3.Connection:
     The folder of `path` must exist. Raises `ScoresDatabaseError` for a newer schema.
     """
     conn = connect(path)
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version > SCHEMA_VERSION:
+    try:
+        if _version(conn) < SCHEMA_VERSION:
+            with write_transaction(conn):
+                # Read again under the write lock: another process may have made the tables.
+                if _version(conn) < SCHEMA_VERSION:
+                    conn.executescript(SCHEMA)
+                    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION:d}")
+        version = _version(conn)
+        if version > SCHEMA_VERSION:
+            raise ScoresDatabaseError(
+                f"{path} has schema version {version}, but this code knows only version "
+                f"{SCHEMA_VERSION}; update the code"
+            )
+    except BaseException:
         conn.close()
-        raise ScoresDatabaseError(
-            f"{path} has schema version {version}, but this code knows only version "
-            f"{SCHEMA_VERSION}; update the code"
-        )
-    if version < SCHEMA_VERSION:
-        with write_transaction(conn):
-            conn.executescript(SCHEMA)
-            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION:d}")
+        raise
     return conn
 
 
-def start_pass(
-    conn: sqlite3.Connection,
-    *,
-    scope: Scope,
-    target_id: str,
-    head: tuple[int, str],
-    image: str,
-    scoring_timeout_s: float,
-) -> int:
+def _version(conn: sqlite3.Connection) -> int:
+    """Return the schema version stored in the file header (0 for a new file)."""
+    return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
+class PassConditions(BaseModel):
+    """What a pass scored and how: the same for two passes that measure the same thing."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope: Scope
+    target_id: str = Field(min_length=1)
+    head_seq: int = Field(ge=1)
+    head_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    image: str = Field(min_length=1)
+    scoring_timeout_s: float = Field(gt=0)
+    manifest_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    closure_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+def start_pass(conn: sqlite3.Connection, conditions: PassConditions) -> int:
     """Record the start of a pass and return its number."""
     with write_transaction(conn):
         row = conn.execute("SELECT coalesce(max(pass_id), 0) + 1 FROM passes").fetchone()
         pass_id = row[0]
+        columns = conditions.model_dump()
+        names = ", ".join(columns)
         conn.execute(
-            "INSERT INTO passes (pass_id, scope, target_id, head_seq, head_hash, image, "
-            "scoring_timeout_s, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (pass_id, scope, target_id, head[0], head[1], image, scoring_timeout_s, utc_now()),
+            f"INSERT INTO passes (pass_id, {names}, started_at) "
+            f"VALUES (?, {', '.join('?' for _ in columns)}, ?)",
+            (pass_id, *columns.values(), utc_now()),
         )
     return pass_id
+
+
+def read_conditions(conn: sqlite3.Connection, pass_id: int) -> PassConditions:
+    """Return what a pass scored and how."""
+    row = conn.execute("SELECT * FROM passes WHERE pass_id = ?", (pass_id,)).fetchone()
+    return PassConditions(**{name: row[name] for name in PassConditions.model_fields})
 
 
 def add_result(
@@ -236,8 +276,24 @@ def read_pass(conn: sqlite3.Connection, pass_id: int) -> list[SuiteScore]:
     return [_from_row(row) for row in rows]
 
 
+def compare_passes(conn: sqlite3.Connection, earlier: int, later: int) -> list[str]:
+    """Describe every difference between two passes, conditions first; empty if they agree.
+
+    The head of the event log is compared only for a sweep: outside a sweep it is the head
+    when the pass started, which moves on with every new run.
+    """
+    before, after = read_conditions(conn, earlier), read_conditions(conn, later)
+    skip = set() if before.scope == "sweep" else {"head_seq", "head_hash"}
+    differences = [
+        f"pass condition {name}: {getattr(before, name)} -> {getattr(after, name)}"
+        for name in PassConditions.model_fields
+        if name not in skip and getattr(before, name) != getattr(after, name)
+    ]
+    return differences + compare(read_pass(conn, earlier), read_pass(conn, later))
+
+
 def compare(earlier: Sequence[SuiteScore], later: Sequence[SuiteScore]) -> list[str]:
-    """Describe every difference between two passes; an empty list if they agree."""
+    """Describe every difference between the rows of two passes; empty if they agree."""
     first = {_key(score): score for score in earlier}
     second = {_key(score): score for score in later}
     differences = []
@@ -248,15 +304,12 @@ def compare(earlier: Sequence[SuiteScore], later: Sequence[SuiteScore]) -> list[
         elif key not in first:
             differences.append(f"{where}: only in the later pass")
         else:
-            before = first[key].model_dump(exclude={"revision"})
-            after = second[key].model_dump(exclude={"revision"})
+            # The revision's own fields (task, variant, code hash, ...) first, then the result.
+            before = first[key].revision.model_dump() | first[key].model_dump(exclude={"revision"})
+            after = second[key].revision.model_dump() | second[key].model_dump(exclude={"revision"})
             changed = [name for name in before if before[name] != after[name]]
-            if first[key].revision != second[key].revision:
-                changed.insert(0, "revision")
             if changed:
-                details = "; ".join(
-                    f"{name}: {before.get(name)} -> {after.get(name)}" for name in changed
-                )
+                details = "; ".join(f"{name}: {before[name]} -> {after[name]}" for name in changed)
                 differences.append(f"{where}: {details}")
     return differences
 
