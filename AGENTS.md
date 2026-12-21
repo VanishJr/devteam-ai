@@ -77,6 +77,8 @@ uv run devteam data split --force  # replace an earlier split; audit its sweeps 
 uv run devteam preflight     # check every reference solution (Docker, after the split)
 uv run devteam data freeze   # draw the task lists into splits/ once (after preflight)
 uv run devteam data freeze --folder DIR   # the same draw into an empty folder, to compare
+uv run devteam score --sweep SWEEP_ID    # score a closed sweep on the hidden tests (Docker)
+uv run devteam score --run RUN_ID        # score one finished benchmark run
 uv run pytest -m docker      # only the sandbox tests with real containers (needs Docker)
 docker build --tag devteam-sandbox:3 src/devteam/sandbox/image   # build the sandbox image
 uv run devteam serve         # dashboard on http://127.0.0.1:8000

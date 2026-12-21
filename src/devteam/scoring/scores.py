@@ -1,0 +1,301 @@
+"""The scores database: how saved revisions did on the hidden tests, as numbers and outcomes.
+
+It is its own SQLite file, `<state folder>/scores.db`, apart from the run-time database of
+events, artifacts and calls. Only `devteam.scoring` writes or reads it (docs/protocol.md,
+section 9), and run-time code may not import it (`uv run lint-imports`).
+
+What it stores, and what it never stores. For each scored revision and each hidden suite:
+whether the suite passed, the outcome of every test by its number (the position in the
+list), whether the code loaded, how the execution ended and, for MBPP+, whether the final
+line was seen. Never test text, assertion messages or output: `SuiteResult` of the harness
+has no field for them, and this file stores only its fields.
+
+Passes. Every `devteam score` is a new pass with its own number. A pass is complete only
+once it has a row in `finished_passes`. A pass stopped by a Docker failure or Ctrl-C keeps
+the rows it wrote, but without that row it does not count. The protocol scores a sweep
+twice and compares the passes (section 10); `compare` lists every difference.
+
+History is append-only, as in the run-time database: every table rejects UPDATE, DELETE
+and an INSERT that would replace a row.
+
+Requirements (docs/requirements.md): F8, N4, N7.
+"""
+
+import json
+import sqlite3
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from devteam.config import Settings
+from devteam.domain.models import EndReason, TestOutcome
+from devteam.scoring.harness import HiddenTestResult, SuiteName, SuiteResult
+from devteam.storage.db import connect, utc_now, write_transaction
+
+SCORES_DATABASE = "scores.db"
+SCHEMA_VERSION = 1
+Scope = Literal["sweep", "run"]
+
+SCHEMA = """
+CREATE TABLE passes (
+    pass_id           INTEGER PRIMARY KEY,   -- 1, 2, 3, ...
+    scope             TEXT NOT NULL CHECK (scope IN ('sweep', 'run')),
+    target_id         TEXT NOT NULL CHECK (target_id <> ''),   -- the sweep id or the run id
+    head_seq          INTEGER NOT NULL CHECK (head_seq >= 1),  -- the event log it scored
+    head_hash         TEXT NOT NULL CHECK (length(head_hash) = 64),
+    image             TEXT NOT NULL CHECK (image <> ''),       -- sandbox image tag and ID
+    scoring_timeout_s REAL NOT NULL CHECK (scoring_timeout_s > 0),
+    started_at        TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE suite_scores (
+    pass_id         INTEGER NOT NULL REFERENCES passes (pass_id),
+    run_id          TEXT NOT NULL CHECK (run_id <> ''),
+    task_id         INTEGER NOT NULL CHECK (task_id >= 1),
+    variant         TEXT NOT NULL CHECK (variant <> ''),
+    repetition      INTEGER CHECK (repetition IS NULL OR repetition >= 1),  -- NULL outside a sweep
+    revision        INTEGER NOT NULL CHECK (revision >= 1),
+    code_hash       TEXT NOT NULL CHECK (length(code_hash) = 64),
+    suite           TEXT NOT NULL CHECK (suite IN ('asserts', 'plus')),
+    passed          INTEGER NOT NULL CHECK (passed IN (0, 1)),
+    outcomes        TEXT NOT NULL CHECK (json_valid(outcomes)),  -- outcome codes by test number
+    loaded          INTEGER NOT NULL CHECK (loaded IN (0, 1)),
+    end_reason      TEXT NOT NULL CHECK (end_reason <> ''),
+    final_line_seen INTEGER CHECK (final_line_seen IS NULL OR final_line_seen IN (0, 1)),
+    PRIMARY KEY (pass_id, run_id, revision, suite)
+) STRICT;
+
+CREATE TABLE finished_passes (
+    pass_id           INTEGER PRIMARY KEY REFERENCES passes (pass_id),
+    scored_revisions  INTEGER NOT NULL CHECK (scored_revisions >= 0),
+    finished_at       TEXT NOT NULL
+) STRICT;
+""" + "".join(
+    f"""
+CREATE TRIGGER {table}_no_update BEFORE UPDATE ON {table}
+BEGIN
+    SELECT RAISE(ABORT, '{table} is append-only: UPDATE is not allowed');
+END;
+
+CREATE TRIGGER {table}_no_delete BEFORE DELETE ON {table}
+BEGIN
+    SELECT RAISE(ABORT, '{table} is append-only: DELETE is not allowed');
+END;
+
+CREATE TRIGGER {table}_no_replace BEFORE INSERT ON {table}
+WHEN EXISTS (SELECT 1 FROM {table} WHERE {key} OR rowid = NEW.rowid)
+BEGIN
+    SELECT RAISE(ABORT, '{table} is append-only: an existing row cannot be replaced');
+END;
+"""
+    for table, key in (
+        ("passes", "pass_id = NEW.pass_id"),
+        (
+            "suite_scores",
+            "pass_id = NEW.pass_id AND run_id = NEW.run_id AND revision = NEW.revision "
+            "AND suite = NEW.suite",
+        ),
+        ("finished_passes", "pass_id = NEW.pass_id"),
+    )
+)
+
+
+class ScoresDatabaseError(RuntimeError):
+    """The scores database was written by a newer version of this code."""
+
+
+class RevisionKey(BaseModel):
+    """Which revision a score is about."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: str = Field(min_length=1)
+    task_id: int = Field(ge=1)
+    variant: str = Field(min_length=1)
+    repetition: int | None = Field(default=None, ge=1)  # None for a run outside a sweep
+    revision: int = Field(ge=1)
+    code_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class SuiteScore(BaseModel):
+    """One stored row: one hidden suite of one revision. Numbers and outcomes only."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    revision: RevisionKey
+    suite: SuiteName
+    passed: bool
+    outcomes: list[TestOutcome]  # by test number: the first is test 1
+    loaded: bool
+    end_reason: EndReason
+    final_line_seen: bool | None
+
+
+def scores_path(settings: Settings) -> Path:
+    """Return the scores database file in the state folder of the settings."""
+    return settings.state_dir / SCORES_DATABASE
+
+
+def open_scores(path: Path) -> sqlite3.Connection:
+    """Open the scores database at `path`, creating its tables in a new file.
+
+    The folder of `path` must exist. Raises `ScoresDatabaseError` for a newer schema.
+    """
+    conn = connect(path)
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        conn.close()
+        raise ScoresDatabaseError(
+            f"{path} has schema version {version}, but this code knows only version "
+            f"{SCHEMA_VERSION}; update the code"
+        )
+    if version < SCHEMA_VERSION:
+        with write_transaction(conn):
+            conn.executescript(SCHEMA)
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION:d}")
+    return conn
+
+
+def start_pass(
+    conn: sqlite3.Connection,
+    *,
+    scope: Scope,
+    target_id: str,
+    head: tuple[int, str],
+    image: str,
+    scoring_timeout_s: float,
+) -> int:
+    """Record the start of a pass and return its number."""
+    with write_transaction(conn):
+        row = conn.execute("SELECT coalesce(max(pass_id), 0) + 1 FROM passes").fetchone()
+        pass_id = row[0]
+        conn.execute(
+            "INSERT INTO passes (pass_id, scope, target_id, head_seq, head_hash, image, "
+            "scoring_timeout_s, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (pass_id, scope, target_id, head[0], head[1], image, scoring_timeout_s, utc_now()),
+        )
+    return pass_id
+
+
+def add_result(
+    conn: sqlite3.Connection, pass_id: int, revision: RevisionKey, result: HiddenTestResult
+) -> None:
+    """Store both suites of one revision, in one transaction."""
+    with write_transaction(conn):
+        for suite in (result.asserts, result.plus):
+            score = _score_of(revision, suite)
+            conn.execute(
+                "INSERT INTO suite_scores (pass_id, run_id, task_id, variant, repetition, "
+                "revision, code_hash, suite, passed, outcomes, loaded, end_reason, "
+                "final_line_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    pass_id,
+                    revision.run_id,
+                    revision.task_id,
+                    revision.variant,
+                    revision.repetition,
+                    revision.revision,
+                    revision.code_hash,
+                    score.suite,
+                    int(score.passed),
+                    json.dumps(score.outcomes),
+                    int(score.loaded),
+                    score.end_reason,
+                    None if score.final_line_seen is None else int(score.final_line_seen),
+                ),
+            )
+
+
+def finish_pass(conn: sqlite3.Connection, pass_id: int, scored_revisions: int) -> None:
+    """Mark a pass complete: only now does it count."""
+    with write_transaction(conn):
+        conn.execute(
+            "INSERT INTO finished_passes (pass_id, scored_revisions, finished_at) VALUES (?, ?, ?)",
+            (pass_id, scored_revisions, utc_now()),
+        )
+
+
+def finished_passes(conn: sqlite3.Connection, scope: Scope, target_id: str) -> list[int]:
+    """Return the numbers of the complete passes of a sweep or a run, oldest first."""
+    rows = conn.execute(
+        "SELECT p.pass_id FROM passes p JOIN finished_passes f ON f.pass_id = p.pass_id "
+        "WHERE p.scope = ? AND p.target_id = ? ORDER BY p.pass_id",
+        (scope, target_id),
+    )
+    return [row[0] for row in rows]
+
+
+def read_pass(conn: sqlite3.Connection, pass_id: int) -> list[SuiteScore]:
+    """Return the rows of a pass, by run, revision and suite."""
+    rows = conn.execute(
+        "SELECT * FROM suite_scores WHERE pass_id = ? ORDER BY run_id, revision, suite",
+        (pass_id,),
+    )
+    return [_from_row(row) for row in rows]
+
+
+def compare(earlier: Sequence[SuiteScore], later: Sequence[SuiteScore]) -> list[str]:
+    """Describe every difference between two passes; an empty list if they agree."""
+    first = {_key(score): score for score in earlier}
+    second = {_key(score): score for score in later}
+    differences = []
+    for key in sorted(first.keys() | second.keys(), key=str):
+        where = f"run {key[0]}, revision {key[1]}, {key[2]}"
+        if key not in second:
+            differences.append(f"{where}: only in the earlier pass")
+        elif key not in first:
+            differences.append(f"{where}: only in the later pass")
+        else:
+            before = first[key].model_dump(exclude={"revision"})
+            after = second[key].model_dump(exclude={"revision"})
+            changed = [name for name in before if before[name] != after[name]]
+            if first[key].revision != second[key].revision:
+                changed.insert(0, "revision")
+            if changed:
+                details = "; ".join(
+                    f"{name}: {before.get(name)} -> {after.get(name)}" for name in changed
+                )
+                differences.append(f"{where}: {details}")
+    return differences
+
+
+def _score_of(revision: RevisionKey, suite: SuiteResult) -> SuiteScore:
+    """Keep the fields of a suite result that the database stores."""
+    return SuiteScore(
+        revision=revision,
+        suite=suite.suite,
+        passed=suite.passed,
+        outcomes=suite.outcomes,
+        loaded=suite.loaded,
+        end_reason=suite.end_reason,
+        final_line_seen=suite.final_line_seen,
+    )
+
+
+def _from_row(row: sqlite3.Row) -> SuiteScore:
+    """Build a `SuiteScore` from a stored row."""
+    revision = RevisionKey(
+        run_id=row["run_id"],
+        task_id=row["task_id"],
+        variant=row["variant"],
+        repetition=row["repetition"],
+        revision=row["revision"],
+        code_hash=row["code_hash"],
+    )
+    seen = row["final_line_seen"]
+    return SuiteScore(
+        revision=revision,
+        suite=row["suite"],
+        passed=bool(row["passed"]),
+        outcomes=json.loads(row["outcomes"]),
+        loaded=bool(row["loaded"]),
+        end_reason=row["end_reason"],
+        final_line_seen=None if seen is None else bool(seen),
+    )
+
+
+def _key(score: SuiteScore) -> tuple[str, int, str]:
+    """Return what identifies a row inside one pass: run, revision number and suite."""
+    return (score.revision.run_id, score.revision.revision, score.suite)

@@ -355,7 +355,7 @@ held-out.
 
 ### B-17 · Scorer command and scores database · P0
 
-**Owner:** unassigned · **Issue:** #17 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Artur · **Issue:** #17 · **PR:** #88 · **Closed:** – · **Done by:** Artur (scorer, scores database, record of a closed sweep, `devteam score`)
 
 **Why:** success is decided by hidden tests, independently of the agents.
 

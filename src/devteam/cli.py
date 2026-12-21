@@ -86,7 +86,9 @@ def cmd_preflight(args: argparse.Namespace) -> int:
 
 def cmd_score(args: argparse.Namespace) -> int:
     """Run saved revisions against the hidden tests."""
-    return _not_implemented("score", "B-17")
+    from devteam.scoring.scorer import score_command
+
+    return score_command(sweep=args.sweep, run=args.run)
 
 
 def cmd_report(args: argparse.Namespace) -> int:
@@ -175,7 +177,10 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="TASK_ID",
         help="check only these tasks; prints the result and writes nothing",
     )
-    _register(commands, "score", cmd_score, "score saved revisions on hidden tests")
+    score = _register(commands, "score", cmd_score, "score saved revisions on hidden tests")
+    sweep_or_run = score.add_mutually_exclusive_group(required=True)
+    sweep_or_run.add_argument("--sweep", metavar="SWEEP_ID", help="score a closed sweep")
+    sweep_or_run.add_argument("--run", metavar="RUN_ID", help="score one finished benchmark run")
     _register(commands, "report", cmd_report, "print the metrics of a scored sweep")
     return parser
 

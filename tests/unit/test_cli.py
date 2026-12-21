@@ -15,7 +15,7 @@ SUBCOMMANDS = [
     (["data", "split"], cli.cmd_data_split, "B-05"),
     (["data", "freeze"], cli.cmd_data_freeze, "B-09"),
     (["preflight"], cli.cmd_preflight, "B-08"),
-    (["score"], cli.cmd_score, "B-17"),
+    (["score", "--sweep", "sweep-20261221T153000Z-1a2b3c4d"], cli.cmd_score, "B-17"),
     (["report"], cli.cmd_report, "B-18"),
 ]
 
@@ -28,7 +28,7 @@ def test_each_subcommand_has_its_own_function(argv, function, backlog_item) -> N
 
 
 # Subcommands whose backlog item has landed are no longer stubs.
-IMPLEMENTED = {"B-04", "B-05", "B-08", "B-09", "B-16", "B-20"}
+IMPLEMENTED = {"B-04", "B-05", "B-08", "B-09", "B-16", "B-17", "B-20"}
 STUBS = [command for command in SUBCOMMANDS if command[2] not in IMPLEMENTED]
 
 
