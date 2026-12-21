@@ -13,8 +13,8 @@ A sweep runs every chosen variant on every task of a frozen list, a number of ti
 
 The sweep runner (`devteam eval`, B-18) writes these files. This module holds their format
 and reads them, so that the scorer (B-17) can check that a sweep is closed. The files use
-`\\n` line ends on every OS, so the SHA-256 of a manifest is the same everywhere. A damaged
-file is refused without quoting it.
+`\\n` line ends on every OS, so the SHA-256 of a file is the same everywhere. A damaged
+file, or one that cannot be read, is refused without quoting it, unknown keys included.
 
 This is run-time code: it reads no score and no hidden data, and both sides may import it.
 
@@ -23,8 +23,9 @@ Requirements (docs/requirements.md): E1, E2, N5.
 
 import hashlib
 import re
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 from pydantic import Field, StrictInt, StrictStr, ValidationError, model_validator
 
@@ -159,11 +160,12 @@ def load_manifest(state_dir: Path, sweep_id: str) -> SweepManifest:
 
 def manifest_sha256(state_dir: Path, sweep_id: str) -> str:
     """Return the SHA-256 of a sweep's manifest file, as it is on disk."""
-    path = sweep_folder(state_dir, sweep_id) / MANIFEST_FILE
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except FileNotFoundError:
-        raise SweepFileError(f"sweep {sweep_id} has no manifest in {path.parent}") from None
+    return _sha256(sweep_folder(state_dir, sweep_id) / MANIFEST_FILE)
+
+
+def closure_sha256(state_dir: Path, sweep_id: str) -> str:
+    """Return the SHA-256 of a sweep's closing record, as it is on disk."""
+    return _sha256(sweep_folder(state_dir, sweep_id) / CLOSED_FILE)
 
 
 def load_closure(state_dir: Path, sweep_id: str) -> SweepClosure | None:
@@ -180,6 +182,16 @@ def load_closure(state_dir: Path, sweep_id: str) -> SweepClosure | None:
     return closure
 
 
+def _sha256(path: Path) -> str:
+    """Return the SHA-256 of a sweep file. Raises `SweepFileError` if it cannot be read."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        raise SweepFileError(f"there is no {path.name} in {path.parent}") from None
+    except OSError as error:  # a folder in its place, no permission to read it
+        raise SweepFileError(f"{path.name} in {path.parent} cannot be read: {error}") from None
+
+
 def _load[Model: FrozenModel](path: Path, model: type[Model]) -> Model:
     """Read a sweep file into `model`. Raises `SweepFileError`, never quoting the file."""
     try:
@@ -188,13 +200,24 @@ def _load[Model: FrozenModel](path: Path, model: type[Model]) -> Model:
         raise SweepFileError(f"there is no {path.name} in {path.parent}") from None
     except UnicodeDecodeError:  # its repr holds bytes of the file
         raise SweepFileError(f"{path.name} in {path.parent} is not UTF-8 text") from None
+    except OSError as error:  # a folder in its place, no permission to read it
+        raise SweepFileError(f"{path.name} in {path.parent} cannot be read: {error}") from None
     try:
         return model.model_validate_json(text)
     except ValidationError as error:
         # Name the fields only: pydantic's message would quote the file.
-        fields = sorted(
-            {".".join(map(str, item["loc"])) or "(whole file)" for item in error.errors()}
-        )
+        fields = sorted({_field_name(item) for item in error.errors()})
         raise SweepFileError(
             f"{path.name} in {path.parent} is damaged; check the fields {fields}"
         ) from None
+
+
+def _field_name(error: Mapping[str, Any]) -> str:
+    """Name the place of a validation error without any text from the file.
+
+    An unknown key comes from the file, so its name is not repeated.
+    """
+    location = [str(part) for part in error["loc"]]
+    if error["type"] == "extra_forbidden" and location:
+        location[-1] = "(unknown field)"
+    return ".".join(location) or "(whole file)"
