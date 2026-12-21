@@ -29,7 +29,8 @@ class LLMRequest(FrozenModel):
     """One model call as the agents describe it, before any provider-specific format."""
 
     role: Literal["planner", "coder", "tester", "single"]
-    call_kind: Literal["plan", "code", "tests", "change_request", "dispute", "repair"]
+    # The five templates of protocol section 3, the dispute step and the repair call.
+    call_kind: Literal["plan", "code", "tests", "change_request", "revise", "dispute", "repair"]
     prompt_version: str = Field(min_length=1)
     parts: list[RequestPart]
     output_schema: dict[str, Any] | None  # JSON schema of the expected handoff, if any
