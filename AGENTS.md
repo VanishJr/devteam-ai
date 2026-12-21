@@ -17,8 +17,9 @@ hidden tests.
 
 University team project: Deep Learning / Generative AI (DSC120C), group GenAI_DSC120C_04.
 
-**Status:** v0.1 is in progress. The run-time core, the data download and split, and the sandbox
-are on `main`. Scoring, the sweep runner, the prompts and the dashboard are still missing.
+**Status:** v0.1 is in progress. The run-time core, the data download and split, the sandbox,
+the reference check, the list freeze, the scorer and the dashboard are on `main`. The sweep
+runner and the prompts are still missing.
 Work toward v0.1 (2026-12-22) follows `docs/implementation-plan.md`.
 
 | Read this | For |
@@ -55,7 +56,7 @@ src/devteam/
   storage/       SQLite schema, event log, artifacts, read model for the dashboard
   benchmark/     MBPP fetch, public/hidden split, list freeze, public task access
   scoring/       hidden tests, reference check, scorer, scores database, leak audit
-  evaluation/    runner (run-time side); metrics and report (scoring side)
+  evaluation/    runner and sweep files (run-time side); metrics and report (scoring side)
   web/           dashboard
 tests/           unit/, integration/, journeys/
 splits/          frozen task-ID lists (IDs only)
@@ -92,9 +93,10 @@ added here as they land.
 1. **Hidden tests stay hidden.** No prompt ever contains MBPP tests, MBPP+ tests, reference
    solutions or a user's held-back acceptance checks. Only `devteam.scoring`,
    `devteam.benchmark.fetch` and `devteam.benchmark.split` touch hidden data. Run-time code
-   (`agents`, `orchestrator`, `llm`, `web`, `evaluation.runner`, `sandbox`, `storage`, `domain`,
-   `config`, `export`, `benchmark.public`) must not import them or `devteam.benchmark.freeze`,
-   and must not read scores, that is, import `evaluation.metrics` or `evaluation.report`.
+   (`agents`, `orchestrator`, `llm`, `web`, `evaluation.runner`, `evaluation.manifest`, `sandbox`,
+   `storage`, `domain`, `config`, `export`, `benchmark.public`) must not import them or
+   `devteam.benchmark.freeze`, and must not read scores, that is, import `evaluation.metrics`
+   or `evaluation.report`.
    `uv run lint-imports` checks both; the module list is in `pyproject.toml`. As an assistant, do
    not read or copy anything from `data/raw/` or `data/hidden/` into prompts, fixtures, tests,
    docs or chat, and do not tune prompts on tasks in `splits/heldout_100.txt` or
