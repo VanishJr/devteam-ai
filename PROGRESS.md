@@ -19,6 +19,80 @@ goes into a new entry.
 
 ---
 
+## 2026-12-22: Start number rules in the protocol
+
+**Members:** Ivan Logutov wrote the rules and the pull request (#95). Wai Yan Tun commented on it
+in review; the rule against a new start after a result, the B-18 criterion for it and the
+sentence on start number 1 come from his comments.
+
+**Completed:**
+- `docs/protocol.md`, section 10, says which run of a manifest entry counts, what happens when
+  the second start is hit by an infrastructure failure too, and that a result is never replaced
+  by a new start (#95). The protocol is still a draft; no tag exists.
+- B-18 has three more acceptance criteria for these rules. One older criterion of B-18 and the
+  "Done when" of B-34 are reworded to match. Issues #18 and #34 carry the same text.
+- The module docstrings of `orchestrator/engine.py` and `evaluation/runner.py` give the counting
+  rule and the closing condition in the words of the protocol. The one of `llm/gateway.py` now
+  points to section 10 instead of saying that such a run is voided. No code changed.
+
+**Experiments and results:** none. No model call was made.
+
+**Design changes:**
+- The start number came with #91 and tells a voided run from the run that replaces it. The
+  first start of an entry has start number 1, and the log stores a start number only from the
+  second start on. The protocol now says so itself.
+- **Which run counts.** For an entry of the manifest (task, variant, repetition), the highest
+  start number is taken over all runs of the entry, with or without a final event. Only a run
+  with that start number and a final event counts, and a sweep cannot be closed until every
+  entry has a run that counts. Before, the protocol did not say this, and the engine docstring
+  ("the run with a final event and the highest start number") could be read differently in one
+  case: start 1 is final, and start 2 was started and interrupted. The scorer of #90 (open)
+  already refuses a closing record that counts start 1 there, so the sweep runner (B-18) has to
+  follow the same rule.
+- **A second infrastructure failure.** An entry gets a new start number only once. If an
+  infrastructure failure hits the second start too, that run is not voided: it keeps its start
+  number and is resumed after every such failure, with no extra budget, until it reaches a final
+  event. We chose resuming over a third start because spend stays bounded: at most two budgets
+  per entry, and no loop of fresh starts during a long outage. The entry still gets a result, so
+  the sweep can be closed, and the rule depends only on the kind of failure, never on the result
+  of a run.
+- **No new start after a result.** An entry never gets a new start number after one of its runs
+  has reached a final event. Without this sentence the counting rule would have let a later
+  start replace a finished run, so a result could have been re-rolled. The case "start 1 final,
+  start 2 interrupted" can now arise only when this rule is broken or by a race, and the
+  counting rule says that the earlier run does not count even then.
+
+**Obstacles and fixes:**
+- The start rules are kept by the sweep runner, which is not written yet, and nothing in the
+  code enforces them today. The engine accepts any start number from 2 for any entry, and the
+  scorer of #90 checks "highest start number and a final event", not the order of events. So a
+  start by hand after a final event is forbidden but not refused. It is visible in the
+  append-only log, as a `task_submitted` with a higher start number after a final event of the
+  same entry. Not fixed yet (see Next).
+- Resuming is possible today only for `single-oneshot`, by starting the same key again. An
+  iterative variant continues through resume (B-25), which is not written yet, so the rule for a
+  second infrastructure failure cannot be carried out for those variants before B-25.
+- The cost guard, as B-18 specifies it, counts one budget per entry. With a second start the
+  worst case for an entry is two budgets. Not fixed yet (see Next).
+- If two runs with the highest start number both have a final event, nothing says which one
+  counts. The scorer of #90 accepts the one the closing record names; the choice is left to
+  B-18.
+
+**Links:** pull request #95 (the rules and this entry), with the review comments of Wai Yan.
+Pull requests #90 (scorer, open) and #91 (start number, merged). Issues #18 (B-18) and #34
+(B-34).
+
+**Next:**
+- B-18: implement the new criteria. Two points are open and need a decision and a criterion
+  first: how the cost guard treats a second start, and when the runner stops the sweep on an
+  infrastructure failure that does not go away instead of resuming without end.
+- Decide where a broken start rule is reported (the evaluation report, B-37, or the report
+  command of B-18) and write the check: a `task_submitted` with a higher start number after a
+  final event of the same entry, or a start number above 2. No backlog item has it yet.
+- In #90 or a follow-up: bring the refusal message in `scoring/scorer.py` and two docstrings in
+  `evaluation/manifest.py` to the wording of the protocol.
+- Add "start number", "voided run" and "entry of the manifest" to the glossary of the proposal.
+
 ## 2026-12-18: Reference check on the real data
 
 **Members:** Artur Yurchenko built the reference check (B-08). Ivan Logutov ran it on the real
