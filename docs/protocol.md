@@ -240,6 +240,11 @@ All of these except cost and stop reasons are computed on the scoring side.
   start number: the new run reuses no response of the voided run and its budget begins at zero.
   Voided runs stay in the log and are counted per variant. Everything else is a result: malformed
   output, a timeout of generated code, an exhausted budget, a refusal.
+- **Which run counts.** For an entry of the manifest (task, variant, repetition), the highest
+  start number is taken over all runs of the entry, with or without a final event, and only a
+  run with that start number and a final event counts: once an entry is started again with the
+  next start number, no run with a lower start number counts, not even one that reached a final
+  event. The sweep cannot be closed until every entry has a run that counts.
 - **Scoring** runs on one machine, one execution at a time, twice. The two passes are compared and
   every difference is reported.
 - **Rerun rule.** After the tag, prompts and configuration never change. A harness bug that
