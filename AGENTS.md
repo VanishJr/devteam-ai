@@ -19,7 +19,8 @@ University team project: Deep Learning / Generative AI (DSC120C), group GenAI_DS
 
 **Status:** v0.1 is in progress. The run-time core, the data download and split, the sandbox,
 the reference check, the list freeze, the scorer and the dashboard are on `main`. The sweep
-runner and the prompts are still missing.
+runner and the prompts are still missing, and so is the rest of the evaluation: the metrics
+and the report, and the leak audit.
 Work toward v0.1 (2026-12-22) follows `docs/implementation-plan.md`.
 
 | Read this | For |
@@ -79,7 +80,7 @@ uv run devteam preflight     # check every reference solution (Docker, after the
 uv run devteam data freeze   # draw the task lists into splits/ once (after preflight)
 uv run devteam data freeze --folder DIR   # the same draw into an empty folder, to compare
 uv run devteam score --sweep SWEEP_ID    # score a closed sweep on the hidden tests (Docker)
-uv run devteam score --run RUN_ID        # score one finished benchmark run
+uv run devteam score --run RUN_ID        # one finished run: of a closed sweep, or on a dev task
 uv run pytest -m docker      # only the sandbox tests with real containers (needs Docker)
 docker build --tag devteam-sandbox:3 src/devteam/sandbox/image   # build the sandbox image
 uv run devteam serve         # dashboard on http://127.0.0.1:8000
