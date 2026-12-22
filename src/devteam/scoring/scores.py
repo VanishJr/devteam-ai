@@ -21,6 +21,7 @@ and an INSERT that would replace a row, and a finished pass takes no further row
 Requirements (docs/requirements.md): F8, N4, N7.
 """
 
+import dataclasses
 import json
 import sqlite3
 from collections.abc import Sequence
@@ -31,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from devteam.config import Settings
 from devteam.domain.models import EndReason, TestOutcome
+from devteam.sandbox.base import SandboxLimits
 from devteam.scoring.harness import HiddenTestResult, SuiteName, SuiteResult
 from devteam.storage.db import connect, utc_now, write_transaction
 
@@ -47,7 +49,14 @@ CREATE TABLE passes (
     head_seq          INTEGER NOT NULL CHECK (head_seq >= 1),  -- the event log it scored
     head_hash         TEXT NOT NULL CHECK (length(head_hash) = 64),
     image             TEXT NOT NULL CHECK (image <> ''),       -- sandbox image tag and ID
-    scoring_timeout_s REAL NOT NULL CHECK (scoring_timeout_s > 0),
+    -- The limits of one execution (`scoring_limits`): the time limit of scoring, and the
+    -- other limits of the sandbox under the names of their settings.
+    scoring_timeout_s  REAL NOT NULL CHECK (scoring_timeout_s > 0),
+    sandbox_memory_mb  INTEGER NOT NULL CHECK (sandbox_memory_mb > 0),
+    sandbox_cpus       REAL NOT NULL CHECK (sandbox_cpus > 0),
+    sandbox_pids       INTEGER NOT NULL CHECK (sandbox_pids > 0),
+    sandbox_scratch_mb INTEGER NOT NULL CHECK (sandbox_scratch_mb > 0),
+    sandbox_output_mb  INTEGER NOT NULL CHECK (sandbox_output_mb > 0),
     -- The files that made the sweep closed, as they were scored. NULL for a run outside a
     -- sweep. A later change of which run counts shows as a different hash.
     manifest_sha256   TEXT CHECK (manifest_sha256 IS NULL OR length(manifest_sha256) = 64),
@@ -194,8 +203,27 @@ class PassConditions(BaseModel):
     head_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     image: str = Field(min_length=1)
     scoring_timeout_s: float = Field(gt=0)
+    sandbox_memory_mb: int = Field(gt=0)
+    sandbox_cpus: float = Field(gt=0)
+    sandbox_pids: int = Field(gt=0)
+    sandbox_scratch_mb: int = Field(gt=0)
+    sandbox_output_mb: int = Field(gt=0)
     manifest_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     closure_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+def limit_conditions(limits: SandboxLimits) -> dict[str, float]:
+    """Return every limit of one execution under its name in `PassConditions`.
+
+    The time limit is `scoring_timeout_s`; every other limit has the name of its setting,
+    `sandbox_<limit>`. A limit added to `SandboxLimits` without a field in `PassConditions`
+    makes every pass fail, so no limit can go unrecorded.
+    """
+    limit_values = dataclasses.asdict(limits)
+    timeout_s = limit_values.pop("timeout_s")
+    return {"scoring_timeout_s": timeout_s} | {
+        f"sandbox_{name}": value for name, value in limit_values.items()
+    }
 
 
 def start_pass(conn: sqlite3.Connection, conditions: PassConditions) -> int:
