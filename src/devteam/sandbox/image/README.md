@@ -13,8 +13,12 @@ the containers is [`../docker_runner.py`](../docker_runner.py).
 Build it from the repository root:
 
 ```bash
-docker build --tag devteam-sandbox:3 src/devteam/sandbox/image
+docker build --provenance=false --tag devteam-sandbox:3 src/devteam/sandbox/image
 ```
+
+`--provenance=false` makes a build from the cache give the same image ID again. By default
+BuildKit adds a record with the build time, so every build gets a new ID. The flag needs
+BuildKit, Docker's default builder since version 23; the old builder rejects it.
 
 When the Dockerfile or the runner changes, raise the tag number here and in `DEFAULT_IMAGE` in
 `docker_runner.py`.

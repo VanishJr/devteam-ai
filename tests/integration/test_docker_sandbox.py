@@ -58,7 +58,7 @@ def sandbox() -> Sandbox:
     if not docker_is_running():
         pytest.skip("no Docker daemon is running")
     build = subprocess.run(  # noqa: S603
-        ["docker", "build", "--tag", DEFAULT_IMAGE, str(IMAGE_DIR)],  # noqa: S607
+        ["docker", "build", "--provenance=false", "--tag", DEFAULT_IMAGE, str(IMAGE_DIR)],  # noqa: S607
         capture_output=True,
         text=True,
         check=False,

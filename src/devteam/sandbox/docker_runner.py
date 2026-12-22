@@ -25,7 +25,9 @@ How one execution works:
    ExecutionReport: one result per test, in order. Text from the container is made
    safe to save first.
 
-The image is built with `docker build --tag devteam-sandbox:3 src/devteam/sandbox/image`.
+The image is built with `build_command(DEFAULT_IMAGE)`. Its `--provenance=false` makes a
+build from the cache give the same image ID again: by default BuildKit adds a record with
+the build time, so every build gets a new ID.
 
 Requirements (docs/requirements.md): N1, N2, E4.
 """
@@ -57,6 +59,11 @@ KILLED_EXIT_CODE = 137  # 128 + 9: the process was ended by the signal SIGKILL
 
 class SandboxUnavailable(RuntimeError):
     """Docker or the sandbox image cannot be used: a setup problem, not a result of the code."""
+
+
+def build_command(tag: str) -> str:
+    """Return the command that builds the sandbox image under `tag`, from the repository root."""
+    return f"docker build --provenance=false --tag {tag} src/devteam/sandbox/image"
 
 
 def docker_run_command(docker: str, name: str, image: str, limits: SandboxLimits) -> list[str]:
@@ -403,7 +410,7 @@ class DockerSandbox:
                 raise SandboxUnavailable(
                     f"the sandbox image {self.image} was not found, or Docker is not running. "
                     f"Start Docker, then build the image: "
-                    f"docker build --tag {self.image} src/devteam/sandbox/image"
+                    f"{build_command(self.image)}"
                 )
             self._image_ref = f"{self.image}@{result.stdout.strip()}"
         return self._image_ref

@@ -20,6 +20,7 @@ from devteam.sandbox.docker_runner import (
     IMAGE_DIR,
     DockerSandbox,
     SandboxUnavailable,
+    build_command,
     build_report,
     docker_run_command,
     parse_events,
@@ -487,3 +488,8 @@ def test_when_docker_stops_answering_the_start_error_carries_the_removal_warning
         docker.execute("", TESTS, SandboxLimits())
 
     assert any("may not have been removed" in note for note in raised.value.__notes__)
+
+
+def test_the_build_command_turns_off_the_provenance_record() -> None:
+    # Without it, BuildKit records the build time, and every build gets a new image ID.
+    assert "--provenance=false" in build_command("devteam-sandbox:3").split()
