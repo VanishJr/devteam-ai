@@ -675,6 +675,17 @@ def test_a_difference_between_two_passes_is_printed(world: World, capsys) -> Non
     assert "passed: True -> False" in out and "passed: False -> True" in out
 
 
+def test_a_difference_has_another_exit_code_than_a_wrong_command_line(capsys) -> None:
+    from devteam import cli
+
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["score"])  # neither --sweep nor --run: argparse stops with its own code
+
+    assert stopped.value.code == 2
+    assert scorer.EXIT_DIFFERS == 3
+    assert "one of the arguments --sweep --run is required" in capsys.readouterr().err
+
+
 # --- A pass that stops does not count ---
 
 
