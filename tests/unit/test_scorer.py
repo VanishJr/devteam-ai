@@ -70,7 +70,7 @@ from devteam.scoring.scores import (
 )
 from devteam.storage.artifacts import ArtifactStore
 from devteam.storage.db import connect, migrate
-from devteam.storage.event_log import EventLog
+from devteam.storage.event_log import Event, EventLog, event_hash
 
 pytestmark = pytest.mark.usefixtures("run_process")
 
@@ -1331,6 +1331,323 @@ def test_an_unknown_key_of_a_sweep_file_is_not_quoted(world: World, text: str, c
     assert exit_code == 1
     assert "(unknown field)" in message
     assert SECRET not in message
+
+
+def test_a_run_time_database_that_is_no_database_is_refused(world: World, capsys) -> None:
+    sweep_id = make_sweep(world)
+    database = database_path(Settings())
+    for leftover in database.parent.glob(f"{database.name}-*"):
+        leftover.unlink()
+    database.write_bytes(b"this is not an SQLite file\n" * 200)
+
+    exit_codes = [score(sweep=sweep_id), score(run="any-run")]
+
+    message = capsys.readouterr().err
+    assert exit_codes == [1, 1]
+    assert message.count("cannot be read as the run-time database") == 2
+    assert not scores_path(Settings()).exists()
+
+
+@pytest.mark.parametrize("payload", ["{}", "no JSON at all"])
+@pytest.mark.parametrize("target", ["a run outside a sweep", "a run of a sweep", "a sweep"])
+def test_a_changed_first_event_is_refused_by_the_hash_check(
+    world: World, capsys, target: str, payload: str
+) -> None:
+    # The hash check comes before the events are read, so a changed `task_submitted` is a
+    # refusal that names the event, also when its payload cannot even be parsed any more.
+    if target == "a run outside a sweep":
+        task = PublicTask.model_validate_json((world.public / "11.json").read_text("utf-8"))
+        run_id = make_engine().run_public_task(task)
+    else:
+        run_id = load_closure(world.state, make_sweep(world)).runs[0].run_id
+    with closing(connect(database_path(Settings()))) as conn:  # an edit outside the app
+        conn.execute("DROP TRIGGER events_no_update")
+        conn.execute("PRAGMA ignore_check_constraints = ON")  # the payload must be JSON
+        conn.execute(
+            "UPDATE events SET payload = ? WHERE run_id = ? AND event_type = ?",
+            (payload, run_id, TaskSubmitted.event_type),
+        )
+
+    exit_code = score(sweep=SWEEP_ID) if target == "a sweep" else score(run=run_id)
+
+    assert exit_code == 1
+    assert "the event log fails its hash check at event 1" in capsys.readouterr().err
+    assert not scores_path(Settings()).exists()
+
+
+def append_event(event_type: str, payload: dict, run_id: str, task_id: str = "11") -> None:
+    """Append an event with a valid hash to the event log, whatever its content.
+
+    The engine validates every event before it writes it. This stands for anything else
+    that writes to the database.
+    """
+    database = database_path(Settings())
+    database.parent.mkdir(parents=True, exist_ok=True)
+    with closing(connect(database)) as conn:
+        migrate(conn)
+        EventLog(conn).append(
+            event_type,
+            payload,
+            project_id="benchmark",
+            task_id=task_id,
+            attempt_id=f"a-{run_id}",
+            run_id=run_id,
+        )
+
+
+A_START = {"task_hash": "a" * 64, "variant": "single-oneshot", "mode": "benchmark"}
+NO_START = {"variant": SECRET}  # stands for text of an event that must not be quoted
+
+
+@pytest.mark.parametrize(
+    "place",
+    ["the start of the run", "a revision of the run", "the start of another run", "a sweep"],
+)
+def test_an_event_that_does_not_fit_its_type_is_refused(world: World, capsys, place: str) -> None:
+    # The chain holds, but an event is not what its type says. Wherever the scorer reads
+    # it, that is a refusal that gives the number of the event and quotes nothing of it.
+    if place == "the start of the run":
+        append_event(TaskSubmitted.event_type, NO_START, "the-run")
+        odd = 1
+    elif place == "a revision of the run":
+        append_event(TaskSubmitted.event_type, A_START, "the-run")
+        append_event(RevisionCreated.event_type, {"revision": SECRET}, "the-run")
+        append_event(RunReadyForReview.event_type, {"revision": 1}, "the-run")
+        odd = 2
+    elif place == "the start of another run":
+        append_event(TaskSubmitted.event_type, A_START, "the-run")
+        append_event(RunReadyForReview.event_type, {"revision": 1}, "the-run")
+        append_event(TaskSubmitted.event_type, NO_START, "another-run")
+        odd = 3
+    else:
+        append_event(TaskSubmitted.event_type, NO_START, "another-run")
+        make_sweep(world)
+        odd = 1
+
+    exit_code = score(sweep=SWEEP_ID) if place == "a sweep" else score(run="the-run")
+
+    message = capsys.readouterr().err
+    assert exit_code == 1
+    assert f"event {odd} of the event log does not fit its type" in message
+    assert SECRET not in message
+    assert not scores_path(Settings()).exists()
+
+
+def test_an_event_whose_payload_is_no_object_is_refused() -> None:
+    # `EventLog.append` takes objects only, so this event is built here as it would be read.
+    event = Event(
+        seq=7,
+        event_type=TaskSubmitted.event_type,
+        payload=[SECRET],
+        created_at="2026-12-22T10:00:00.000000+00:00",
+        project_id="benchmark",
+        task_id="11",
+        attempt_id="a-1",
+        parent_attempt_id=None,
+        run_id="the-run",
+        retry_from_seq=None,
+        prev_hash="a" * 64,
+        hash="b" * 64,
+    )
+
+    with pytest.raises(scorer.ScoringRefusedError) as refused:
+        scorer._read(event)
+
+    assert str(refused.value).startswith("event 7 of the event log does not fit its type")
+    assert SECRET not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    ["no JSON at all", '{"revision":' + "9" * 5000 + "}", "[" * 20_000 + "]" * 20_000],
+)
+def test_an_event_whose_payload_cannot_be_parsed_is_refused(
+    world: World, capsys, payload: str
+) -> None:
+    # Stored with a valid hash, so the hash check passes, but Python cannot parse the
+    # payload: no JSON, a number longer than `int` reads from text, or nested too deep.
+    append_event(TaskSubmitted.event_type, A_START, "the-run")
+    with closing(connect(database_path(Settings()))) as conn:  # an edit outside the app
+        conn.execute("DROP TRIGGER events_no_update")
+        conn.execute("PRAGMA ignore_check_constraints = ON")  # the payload must be JSON
+        row = dict(conn.execute("SELECT * FROM events WHERE seq = 1").fetchone())
+        new_hash = event_hash(row | {"payload": payload})
+        conn.execute("UPDATE events SET payload = ?, hash = ? WHERE seq = 1", (payload, new_hash))
+
+    exit_code = score(run="the-run")
+
+    message = capsys.readouterr().err
+    assert exit_code == 1
+    if payload.startswith("["):
+        # How deep `json` reads depends on the Python version: where it reads this payload,
+        # the event is refused as one that does not fit its type.
+        assert "payload that cannot be read" in message or "does not fit its type" in message
+    else:
+        assert "an event of the event log has a payload that cannot be read" in message
+    assert payload[:11] not in message
+    assert not scores_path(Settings()).exists()
+
+
+def test_events_appended_after_the_hash_check_are_left_out(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # Another process appends a whole run between the hash check and the reading of the
+    # events. The check did not cover it, so the scorer does not see it: its run is no run
+    # yet, and a run that was there before is scored as if nothing had happened.
+    task = PublicTask.model_validate_json((world.public / "11.json").read_text("utf-8"))
+    run_id = make_engine().run_public_task(task)
+    verified_head, checked = scorer._verified_head, []
+
+    def check_then_append(log: EventLog) -> tuple[int, str]:
+        checked.append(verified_head(log))
+        append_event(TaskSubmitted.event_type, A_START, "a-later-run")
+        append_event(RunReadyForReview.event_type, {"revision": 1}, "a-later-run")
+        return checked[-1]
+
+    monkeypatch.setattr(scorer, "_verified_head", check_then_append)
+
+    exit_codes = [score(run="a-later-run"), score(run=run_id)]
+
+    assert exit_codes == [1, 0]
+    assert "there is no run 'a-later-run' in the event log" in capsys.readouterr().err
+    with closing(scores_db()) as conn:
+        scored = {row.revision.run_id for row in read_pass(conn, 1)}
+        conditions = read_conditions(conn, 1)
+        assert finished_passes(conn, "run", "a-later-run") == []
+    assert scored == {run_id}
+    assert (conditions.head_seq, conditions.head_hash) == checked[-1]  # the checked head
+    assert conditions.head_seq < len(_events())
+
+
+@pytest.mark.parametrize("edit", ["no last event", "another last event", "no event at all"])
+def test_a_log_that_lost_its_end_after_the_hash_check_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys, edit: str
+) -> None:
+    # An edit outside the app removes the end of the log between the hash check and the
+    # reading. What was read no longer ends at the checked head: its last event is gone,
+    # another event has its number, or nothing is left.
+    task = PublicTask.model_validate_json((world.public / "11.json").read_text("utf-8"))
+    run_id = make_engine().run_public_task(task)
+    append_event(TaskSubmitted.event_type, A_START, "another-run")
+    verified_head = scorer._verified_head
+
+    def check_then_remove(log: EventLog) -> tuple[int, str]:
+        head = verified_head(log)
+        with closing(connect(database_path(Settings()))) as conn:
+            conn.execute("DROP TRIGGER events_no_delete")
+            first_removed = 1 if edit == "no event at all" else head[0]
+            conn.execute("DELETE FROM events WHERE seq >= ?", (first_removed,))
+        if edit == "another last event":
+            append_event(RunReadyForReview.event_type, {"revision": 1}, "another-run")
+        return head
+
+    monkeypatch.setattr(scorer, "_verified_head", check_then_remove)
+
+    exit_code = score(run=run_id)
+
+    assert exit_code == 1
+    assert "it no longer ends at the checked head" in capsys.readouterr().err
+    assert not scores_path(Settings()).exists()
+
+
+def test_an_event_changed_after_the_hash_check_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # An edit outside the app changes an earlier event after the hash check, just before
+    # the events are read. The head is as it was, so only a check of the chain that comes
+    # after the reading can see it.
+    task = PublicTask.model_validate_json((world.public / "11.json").read_text("utf-8"))
+    run_id = make_engine().run_public_task(task)
+    read_all = EventLog.read_all
+
+    def change_then_read(log: EventLog) -> list[Event]:
+        with closing(connect(database_path(Settings()))) as conn:
+            conn.execute("DROP TRIGGER events_no_update")
+            conn.execute("UPDATE events SET created_at = 'edited' WHERE seq = 1")
+        return read_all(log)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(EventLog, "read_all", change_then_read)
+        exit_code = score(run=run_id)
+
+    assert exit_code == 1
+    assert "the event log fails its hash check at event 1" in capsys.readouterr().err
+    assert not scores_path(Settings()).exists()
+
+
+def test_an_empty_event_log_holds_no_run(world: World, capsys) -> None:
+    # A database with its tables and no event yet: the checks of the log pass on nothing.
+    database = database_path(Settings())
+    database.parent.mkdir(parents=True)
+    with closing(connect(database)) as conn:
+        migrate(conn)
+
+    exit_code = score(run="any-run")
+
+    assert exit_code == 1
+    assert "there is no run 'any-run' in the event log" in capsys.readouterr().err
+
+
+def test_a_recorded_head_beyond_the_log_is_not_taken_for_a_sweep_closed_meanwhile(
+    world: World, capsys
+) -> None:
+    # A closing record whose head the log never had is a record the log does not bear out,
+    # not a sweep that was closed while the command ran: scoring again would not help.
+    sweep_id = make_sweep(world)
+    closure = load_closure(world.state, sweep_id)
+    beyond = closure.model_copy(update={"head_seq": closure.head_seq + 5})
+    write_sweep_file(world, CLOSED_FILE, beyond, sweep_id)
+
+    exit_code = score(sweep=sweep_id)
+
+    message = capsys.readouterr().err
+    assert exit_code == 1
+    assert "does not hold the head recorded" in message
+    assert "Score again" not in message
+
+
+def test_a_sweep_closed_after_the_hash_check_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # The sweep is closed again, at a later head, between the hash check and the reading of
+    # its closing record. The events up to that head were not all read, so the checks of
+    # the counted runs would be made on a log cut short.
+    sweep_id = make_sweep(world)
+    verified_head = scorer._verified_head
+
+    def check_then_close_again(log: EventLog) -> tuple[int, str]:
+        head = verified_head(log)
+        append_event(TaskSubmitted.event_type, A_START, "a-later-run")
+        with closing(connect(database_path(Settings()))) as conn:
+            head_seq, head_hash = EventLog(conn).head()
+        closure = load_closure(world.state, sweep_id)
+        later = closure.model_copy(update={"head_seq": head_seq, "head_hash": head_hash})
+        write_sweep_file(world, CLOSED_FILE, later, sweep_id)
+        return head
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scorer, "_verified_head", check_then_close_again)
+        exit_code = score(sweep=sweep_id)
+
+    assert exit_code == 1
+    assert f"sweep {sweep_id} was closed after this command checked" in capsys.readouterr().err
+    assert not scores_path(Settings()).exists()
+    assert score(sweep=sweep_id) == 0  # the same closing record, now inside the checked log
+
+
+@pytest.mark.parametrize("task_id", ["²", "9" * 5000])
+def test_a_run_whose_task_is_no_number_is_refused(world: World, capsys, task_id: str) -> None:
+    # "²" is a digit for `str.isdigit` and no number for `int`, and `int` does not read
+    # thousands of digits. The engine writes the ID of a benchmark task as a few ASCII
+    # digits; anything else is not a benchmark task.
+    append_event(TaskSubmitted.event_type, A_START, "the-run", task_id=task_id)
+    append_event(RunReadyForReview.event_type, {"revision": 1}, "the-run", task_id=task_id)
+
+    exit_code = score(run="the-run")
+
+    assert exit_code == 1
+    assert "run the-run is not about a benchmark task" in capsys.readouterr().err
+    assert not scores_path(Settings()).exists()
 
 
 # --- Review of #90: the scores database and the run-time database ---
