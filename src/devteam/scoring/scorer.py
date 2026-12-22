@@ -590,7 +590,8 @@ def _lock(state_dir: Path) -> Iterator[None]:
         ) from None
     except OSError as error:  # for example a folder that this user cannot write to
         raise ScoringRefusedError(f"cannot make the lock file {path}: {error.strerror}") from None
-    try:  # from here on the file is ours: it is removed however the block ends
+    written = False
+    try:  # the file is ours now; the `finally` removes it unless another lock took its place
         try:
             with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
                 file.write(f"{os.getpid()}\n")
@@ -598,9 +599,13 @@ def _lock(state_dir: Path) -> Iterator[None]:
             raise ScoringRefusedError(
                 f"cannot write the lock file {path}: {error.strerror}"
             ) from None
+        written = True
         yield
     finally:
-        path.unlink(missing_ok=True)
+        # Someone may have deleted our lock by hand and started another scorer: its lock
+        # holds another process ID and is left alone.
+        if not written or _lock_holder(path) == f"process {os.getpid()}":
+            path.unlink(missing_ok=True)
 
 
 def _lock_holder(path: Path) -> str:
