@@ -53,10 +53,11 @@ IDs of a run (`EventIds`) and the key of its call log (`RunKey`):
 Starting a run of a sweep again with the same key makes a new run (a new run id) on the
 same call log: every step that already has a response is answered from the log, and only
 the first step without one goes to the provider. The earlier run stays in the log as it
-was; which run of a manifest entry counts is a rule of the sweep runner (B-18). This reuse
-holds while no prompt is built from a sandbox report, as in `single-oneshot`: the new run
-executes its code again, and a report that differs would change the next prompt
-(`ResumeMismatchError`). Runs of the loop (B-22) continue through resume (B-25) instead.
+was; which run of a manifest entry counts is a rule of the protocol (docs/protocol.md,
+section 10). This reuse holds while no prompt is built from a sandbox report, as in
+`single-oneshot`: the new run executes its code again, and a report that differs would
+change the next prompt (`ResumeMismatchError`). Runs of the loop (B-22) continue through
+resume (B-25) instead.
 
 A voided run (docs/protocol.md, section 10) must start fresh, without the answers of the
 run it replaces. That is what the start number is for: the first start of a manifest entry
@@ -65,8 +66,12 @@ no answer in the call log, so every call goes to the provider and the ledger of 
 run begins at zero. The tokens of the voided run stay in the log under the first start,
 with the same sweep id. A first start stores no start number, neither in the call log nor
 in `task_submitted`: it stores what it stored before the number existed, and only a later
-start is marked. Which run of an entry counts is a rule of the sweep runner: the run with
-a final event and the highest start number.
+start is marked. Which run of an entry counts is a rule of the protocol (section 10): the
+highest start number is taken over all runs of the entry, with or without a final event,
+and only a run with that start number and a final event counts. Once an entry is started
+again with the next start number, no run with a lower start number counts, not even one
+that reached a final event. The sweep runner (B-18) cannot close the sweep until every
+entry has a run that counts.
 
 Resume (B-25) builds a new gateway with the same run key and asks the run's calls again
 from the first one. That works because no prompt depends on an ID, a time or anything else
