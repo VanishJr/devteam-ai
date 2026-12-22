@@ -40,8 +40,8 @@ with nothing counted, and the next command starts a new pass. A complete pass is
 with the previous complete pass of the same sweep or run: conditions first, then every
 result. Every difference is printed, and the exit code is 3 when there is one (protocol,
 section 10: a sweep is scored twice and the two passes compared). If the scores database
-fails after the pass is complete, the pass counts and the message says that it was not
-compared.
+fails after the pass is complete, or Ctrl-C comes then, the pass counts and the message
+says so.
 
 How far the image check goes. Docker is asked for the image of the sandbox tag before the
 first execution and again after the last one, and another answer stops the pass. In
@@ -628,6 +628,8 @@ def _score(
     What an SQLite error of the scores database means depends on when it happens. Before
     the pass has started, the command is refused. During the pass, the pass stops and does
     not count. After the pass is finished it counts, and only its comparison is missing.
+    The same holds for Ctrl-C: the database is asked whether the pass is finished, and if
+    it is, the message says that it counts.
     """
     conditions = target.conditions
     path = scores_path(settings)
@@ -636,25 +638,59 @@ def _score(
             earlier = finished_passes(scores, conditions.scope, conditions.target_id)
             pass_id = start_pass(scores, conditions)
             try:
-                solved = _score_revisions(scores, pass_id, target, sandbox, image_check)
-            except sqlite3.Error as error:
-                raise ScoringStoppedError(f"the scores database {path} failed: {error}") from None
-            print(
-                f"pass {pass_id} complete: {len(target.revisions)} revisions scored, {solved} "
-                f"of them pass both hidden suites. Scores: {path}"
-            )
-            if not earlier:
-                return 0
-            try:
-                differences = compare_passes(scores, earlier[-1], pass_id)
-            except sqlite3.Error as error:
-                return _refuse(
-                    f"pass {pass_id} is complete and counts, but it could not be compared "
-                    f"with pass {earlier[-1]}: the scores database {path} failed: {error}. "
-                    "A pass scored after this one is compared with it"
+                try:
+                    solved = _score_revisions(scores, pass_id, target, sandbox, image_check)
+                except sqlite3.Error as error:
+                    raise ScoringStoppedError(
+                        f"the scores database {path} failed: {error}"
+                    ) from None
+                print(
+                    f"pass {pass_id} complete: {len(target.revisions)} revisions scored, "
+                    f"{solved} of them pass both hidden suites. Scores: {path}"
                 )
+                try:
+                    return _compare(scores, earlier, pass_id)
+                except sqlite3.Error as error:
+                    return _refuse(
+                        f"pass {pass_id} is complete and counts, but it could not be compared "
+                        f"with pass {earlier[-1]}: the scores database {path} failed: {error}. "
+                        "A pass scored after this one is compared with it"
+                    )
+            except KeyboardInterrupt:
+                # Whether the pass counts is what the database says, not where Ctrl-C came.
+                if not _is_complete(scores, conditions, pass_id):
+                    raise
+                message = f"devteam score: stopped. Pass {pass_id} is complete and counts"
+                if earlier:
+                    message += f"; it may not have been compared with pass {earlier[-1]}"
+                print(message, file=sys.stderr)
+                return EXIT_STOPPED_BY_USER
     except sqlite3.Error as error:  # while opening it or starting the pass
         raise ScoringRefusedError(f"the scores database {path} cannot be used: {error}") from None
+
+
+def _is_complete(scores: sqlite3.Connection, conditions: PassConditions, pass_id: int) -> bool:
+    """Say whether the pass has its `finished_passes` row; False if that cannot be read.
+
+    A connection sees its own rows before they are committed. With a transaction still
+    open, the row of `finish_pass` may be rolled back, so the answer is False.
+    """
+    try:
+        return not scores.in_transaction and pass_id in finished_passes(
+            scores, conditions.scope, conditions.target_id
+        )
+    except sqlite3.Error:
+        return False
+
+
+def _compare(scores: sqlite3.Connection, earlier: Sequence[int], pass_id: int) -> int:
+    """Compare a complete pass with the complete pass before it; return the exit code.
+
+    `earlier` are the complete passes of the same sweep or run that were there before.
+    """
+    if not earlier:
+        return 0
+    differences = compare_passes(scores, earlier[-1], pass_id)
     if not differences:
         print(f"Same conditions and results as pass {earlier[-1]}.")
         return 0
