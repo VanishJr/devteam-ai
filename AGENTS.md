@@ -17,11 +17,11 @@ hidden tests.
 
 University team project: Deep Learning / Generative AI (DSC120C), group GenAI_DSC120C_04.
 
-**Status:** v0.1 is in progress. The run-time core, the data download and split, the sandbox,
-the reference check, the list freeze, the scorer and the dashboard are on `main`. The sweep
-runner and the prompts are still missing, and so is the rest of the evaluation: the metrics
-and the report, and the leak audit.
-Work toward v0.1 (2026-12-22) follows `docs/implementation-plan.md`.
+**Status:** v0.1 is in progress. The run-time core, the data download and split, the sandbox, the
+hidden-test harness, the reference check, the frozen task lists, the scorer and a first dashboard
+page are on `main`. The sweep runner and the prompts are still missing, and so is the rest of the
+evaluation: the metrics and the report, and the leak audit. Work toward v0.1 (2026-12-22) follows
+`docs/implementation-plan.md`.
 
 | Read this | For |
 |---|---|
