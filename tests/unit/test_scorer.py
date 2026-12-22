@@ -60,6 +60,7 @@ from devteam.orchestrator.roles import ModelCall
 from devteam.sandbox.base import SandboxLimits
 from devteam.sandbox.docker_runner import SandboxUnavailable
 from devteam.scoring import hidden_store, scorer
+from devteam.scoring import scores as scores_database
 from devteam.scoring.hidden_store import HiddenRecord
 from devteam.scoring.scores import (
     compare,
@@ -1681,6 +1682,82 @@ def test_no_row_of_the_scores_database_can_be_replaced(world: World) -> None:
         ):
             with pytest.raises(sqlite3.IntegrityError, match="append-only"):
                 conn.execute(statement, values)
+
+
+def draft_scores_database(path: Path) -> None:
+    """Make a scores database of this schema version whose `passes` table lacks a column."""
+    schema = "\n".join(
+        line for line in scores_database.SCHEMA.splitlines() if "hidden_sha256" not in line
+    )
+    with closing(sqlite3.connect(path, autocommit=True)) as conn:
+        conn.executescript(schema)
+        conn.execute(f"PRAGMA user_version = {scores_database.SCHEMA_VERSION:d}")
+
+
+@pytest.mark.parametrize("kind", ["not a database", "other columns"])
+def test_a_scores_database_that_cannot_be_used_is_refused(world: World, capsys, kind: str) -> None:
+    sweep_id = make_sweep(world)
+    path = scores_path(Settings())
+    if kind == "not a database":
+        path.write_bytes(b"this is not an SQLite file\n" * 200)
+    else:
+        draft_scores_database(path)
+    before = path.read_bytes()
+    sandbox = JudgingSandbox()
+
+    exit_code = score(sandbox, sweep=sweep_id)
+
+    assert exit_code == 1
+    assert f"the scores database {path} cannot be used" in capsys.readouterr().err
+    assert sandbox.calls == []
+    assert path.read_bytes() == before  # no pass was started
+    assert not (world.state / scorer.LOCK_FILE).exists()
+
+
+def test_a_scores_database_that_fails_during_a_pass_stops_it(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    sweep_id = make_sweep(world)
+    add_result, added = scorer.add_result, []
+
+    def full_disk(*arguments) -> None:
+        if len(added) == 2:
+            raise sqlite3.OperationalError("database or disk is full")
+        added.append(add_result(*arguments))
+
+    monkeypatch.setattr(scorer, "add_result", full_disk)
+
+    exit_code = score(sweep=sweep_id)
+
+    with closing(scores_db()) as conn:
+        assert finished_passes(conn, "sweep", sweep_id) == []
+        assert len(read_pass(conn, 1)) == 4  # two revisions, two suites each
+    message = capsys.readouterr().err
+    assert exit_code == 1
+    assert "failed: database or disk is full. The pass is not complete" in message
+
+
+def test_a_scores_database_that_fails_after_a_pass_leaves_it_complete(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # The pass has its `finished_passes` row when the comparison fails: it counts, and the
+    # message must not say otherwise.
+    sweep_id = make_sweep(world)
+    score(sweep=sweep_id)
+
+    def malformed(*arguments) -> None:
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(scorer, "compare_passes", malformed)
+
+    exit_code = score(sweep=sweep_id)
+
+    with closing(scores_db()) as conn:
+        assert finished_passes(conn, "sweep", sweep_id) == [1, 2]
+    message = capsys.readouterr().err
+    assert exit_code == 1
+    assert "pass 2 is complete and counts, but it could not be compared with pass 1" in message
+    assert "does not count" not in message
 
 
 def test_a_finished_pass_takes_no_further_row(world: World) -> None:
