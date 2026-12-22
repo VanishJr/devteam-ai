@@ -17,11 +17,15 @@ What is refused, before anything is written:
   after it. Each counted run must be a run of this sweep for its own entry, named once, end
   with a final event before the head, and be the run of its entry with the highest start
   number (a voided run starts again with the next one, #91; a run without one is start 1).
-  So all generation of a sweep is over before its scoring starts (protocol, section 9).
+  So all generation of a sweep is over before its scoring starts (protocol, section 9). A
+  sweep that is closed while the command is reading the event log is refused too: score
+  again.
+- A run-time database that cannot be read, an event log that fails `EventLog.verify`
+  (checked before the first event is read and again after the last) or that lost its end
+  in between, and an event that does not fit its type or whose payload cannot be read.
 - A run that has not finished, a product run (it has no hidden tests), a run of a sweep
   that is not closed, and a run that names a sweep but is for no entry of its manifest. A
-  run outside a sweep must be about a dev task, and the event log must pass
-  `EventLog.verify`.
+  run outside a sweep must be about a dev task.
 - A revision number that appears twice in one run, a revision whose code is missing from
   the artifact store, and a task without a valid hidden record.
 - Docker that is not running or a sandbox image that is not built.
@@ -56,7 +60,7 @@ from pathlib import Path
 
 from devteam.benchmark.public import load_task_ids
 from devteam.config import Settings
-from devteam.domain.events import RevisionCreated, TaskSubmitted, read_event
+from devteam.domain.events import RevisionCreated, RunEvent, TaskSubmitted, read_event
 from devteam.evaluation.manifest import (
     EntryKey,
     SweepClosure,
@@ -94,6 +98,7 @@ from devteam.storage.queries import INTERRUPTED, STATE_AFTER_EVENT
 # same file; it is not imported, because it loads the engine and the provider SDK. A unit
 # test keeps the two equal.
 RUN_TIME_DATABASE = "devteam.db"
+MAX_TASK_ID_DIGITS = 9  # a benchmark task ID is a small number; longer text is not one
 LOCK_FILE = "scores.lock"
 PROGRESS_EVERY = 10  # print a progress line after this many scored revisions
 EXIT_DIFFERS = 2  # the pass is complete and counts, but differs from the one before
@@ -166,6 +171,9 @@ def score_command(
         target = dataclasses.replace(found, conditions=conditions)
     except (ScoringRefusedError, SweepFileError, HiddenDataError, SandboxUnavailable) as error:
         return _refuse(str(error))
+    except sqlite3.DatabaseError as error:  # no pass has started: only this database is open
+        database = settings.state_dir / RUN_TIME_DATABASE
+        return _refuse(f"{database} cannot be read as the run-time database: {error}")
     try:
         with _lock(settings.state_dir):
             return _score(settings, target, sandbox, image_check)
@@ -203,7 +211,7 @@ def _what_to_score(settings: Settings, sweep: str | None, run: str | None) -> Ta
     other_runs = 0
     with closing(_read_only(database)) as conn:
         log = EventLog(conn)
-        events = log.read_all()
+        head, events = _checked_events(log)
         if sweep is not None:
             scope, target = "sweep", sweep
             closed = _check_closed(settings, log, events, manifest_file)
@@ -220,7 +228,8 @@ def _what_to_score(settings: Settings, sweep: str | None, run: str | None) -> Ta
                         "of its manifest: of a sweep only the runs of its manifest are scored"
                     )
             else:
-                closed = (_check_outside_a_sweep(log, start), None, None)
+                _check_dev_task(start)
+                closed = (head, None, None)
             run_ids = [target]
         revisions = _with_code(ArtifactStore(conn), _revisions(events, run_ids))
     head, manifest_hash, closure_hash = closed
@@ -263,7 +272,11 @@ def _check_closed(
     """Refuse a sweep that is not closed; return its head and the hashes of its two files.
 
     `manifest_file` is the manifest as `read_manifest` returned it. Each of the two files is
-    read once, and every check and both recorded hashes are about those bytes.
+    read once, and every check and both recorded hashes are about those bytes. `events` are
+    the events up to the checked head (`_checked_events`). The recorded head is verified
+    against the log first: a head that the log does not hold is a closing record that the
+    log does not bear out. Only then is it compared with `events`: a head that the log
+    holds, but beyond them, means the sweep was closed in the meantime.
     """
     manifest, manifest_hash = manifest_file
     sweep_id = manifest.sweep_id
@@ -287,6 +300,11 @@ def _check_closed(
             f"the event log does not hold the head recorded when sweep {sweep_id} was closed: "
             f"event {check.bad_seq}: {check.problem}"
         )
+    if head[0] > (events[-1].seq if events else 0):  # `events` end at the checked head
+        raise ScoringRefusedError(
+            f"sweep {sweep_id} was closed after this command checked the event log: the "
+            "events up to its recorded head were not all read. Score again"
+        )
     later = [event.seq for event in events if event.project_id == sweep_id and event.seq > head[0]]
     if later:
         raise ScoringRefusedError(
@@ -304,7 +322,7 @@ def _sweep_runs(events: Sequence[Event], sweep_id: str, head_seq: int) -> dict[s
         if event.seq > head_seq:
             break
         if event.event_type == TaskSubmitted.event_type:
-            start = read_event(event)
+            start = _read(event)
             if isinstance(start, TaskSubmitted) and start.sweep_id == sweep_id:
                 starts[start.ids.run_id] = start
         if event.run_id in starts:
@@ -319,12 +337,17 @@ def _sweep_runs(events: Sequence[Event], sweep_id: str, head_seq: int) -> dict[s
     }
 
 
+def _task_number(start: TaskSubmitted) -> int:
+    """Return the benchmark task of a run as a number; refuse a run about anything else."""
+    task_id = start.ids.task_id
+    if not (task_id.isascii() and task_id.isdigit() and len(task_id) <= MAX_TASK_ID_DIGITS):
+        raise ScoringRefusedError(f"run {start.ids.run_id} is not about a benchmark task")
+    return int(task_id)
+
+
 def _entry_of(start: TaskSubmitted) -> EntryKey:
     """Return the key of the manifest entry a run of a sweep is for: task, variant, repetition."""
-    task_id = start.ids.task_id
-    if not (task_id.isascii() and task_id.isdigit()):
-        raise ScoringRefusedError(f"run {start.ids.run_id} is not about a benchmark task")
-    return (int(task_id), start.variant, start.repetition or 1)
+    return (_task_number(start), start.variant, start.repetition or 1)
 
 
 def _manifest_runs(events: Sequence[Event], manifest: SweepManifest) -> tuple[list[str], int]:
@@ -376,11 +399,76 @@ def _entry_text(entry: tuple[int, str, int]) -> str:
     return f"task {task_id}, {variant}, repetition {repetition}"
 
 
-def _check_outside_a_sweep(log: EventLog, start: TaskSubmitted) -> tuple[int, str]:
-    """Refuse a run outside a sweep on a task that is not a dev task, or a broken log.
+def _checked_events(log: EventLog) -> tuple[tuple[int, str], list[Event]]:
+    """Return the head of the event log and its events; the hash check comes first.
+
+    Reading parses every payload, so the check is before it: a changed event is refused by
+    its number, not by an error while reading. The check and the reading are separate
+    reads of the database, so two things are done about what happens in between. Another
+    run may append events: those are left out, only events up to the checked head are
+    returned, and they must end with that head. An edit outside the app may change an
+    earlier event: the chain is checked once more after the reading. That second check
+    sees the database as it is then, so an edit that is undone before it stays unseen;
+    ruling that out would need the check and the reading to see one state of the database
+    (one read transaction, or one read of the rows).
+    """
+    head = _verified_head(log)
+    try:
+        events = log.read_all()
+    # A payload that is not JSON as the engine writes it: no JSON, a number too long for
+    # `int`, or nested too deep. Nothing of it is quoted.
+    except (ValueError, RecursionError):
+        raise ScoringRefusedError(
+            "an event of the event log has a payload that cannot be read: the engine did "
+            "not write it this way"
+        ) from None
+    checked = [event for event in events if event.seq <= head[0]]
+    if head[0] and (not checked or (checked[-1].seq, checked[-1].hash) != head):
+        raise ScoringRefusedError(
+            "the event log changed between its hash check and its reading: it no longer "
+            "ends at the checked head. Score again"
+        )
+    _check_chain(log, head)
+    return head, checked
+
+
+def _verified_head(log: EventLog) -> tuple[int, str]:
+    """Return the head of the event log; refuse a log that fails its hash check."""
+    head = log.head()
+    _check_chain(log, head)
+    return head
+
+
+def _check_chain(log: EventLog, head: tuple[int, str]) -> None:
+    """Refuse an event log that fails its hash check or no longer holds `head`."""
+    check = log.verify(head)
+    if not check.ok:
+        raise ScoringRefusedError(
+            f"the event log fails its hash check at event {check.bad_seq}: {check.problem}"
+        )
+
+
+def _read(event: Event) -> RunEvent:
+    """Turn a stored event into its class; refuse a log with an event that does not fit.
+
+    The hash check comes first, so such an event was written this way, by something other
+    than the engine. The message gives the number of the event and quotes nothing of it.
+    """
+    try:
+        return read_event(event)
+    # pydantic's ValidationError is a ValueError; a payload that is no object is a TypeError.
+    except (ValueError, TypeError):
+        raise ScoringRefusedError(
+            f"event {event.seq} of the event log does not fit its type: the engine did not "
+            "write it this way"
+        ) from None
+
+
+def _check_dev_task(start: TaskSubmitted) -> None:
+    """Refuse a run outside a sweep on a task that is not a dev task.
 
     Outside an official sweep only dev tasks are scored: a score of a held-out or extension
-    task could steer the prompts (AGENTS.md rule 1). Returns the head of the event log.
+    task could steer the prompts (AGENTS.md rule 1).
     """
     try:
         dev = load_task_ids("dev")
@@ -388,18 +476,11 @@ def _check_outside_a_sweep(log: EventLog, start: TaskSubmitted) -> tuple[int, st
         raise ScoringRefusedError(
             f"cannot check the task against splits/dev.txt: {error}"
         ) from None
-    if int(start.ids.task_id) not in dev:
+    if _task_number(start) not in dev:
         raise ScoringRefusedError(
             f"run {start.ids.run_id} is about task {start.ids.task_id}, which is not in "
             "splits/dev.txt: outside a sweep only dev tasks are scored"
         )
-    head = log.head()
-    check = log.verify(head)
-    if not check.ok:
-        raise ScoringRefusedError(
-            f"the event log fails its hash check at event {check.bad_seq}: {check.problem}"
-        )
-    return head
 
 
 def _starts(events: Sequence[Event]) -> list[TaskSubmitted]:
@@ -407,7 +488,7 @@ def _starts(events: Sequence[Event]) -> list[TaskSubmitted]:
     starts = []
     for event in events:
         if event.event_type == TaskSubmitted.event_type:
-            start = read_event(event)
+            start = _read(event)
             if isinstance(start, TaskSubmitted):
                 starts.append(start)
     return starts
@@ -418,13 +499,12 @@ def _finished_benchmark_run(events: Sequence[Event], run_id: str) -> TaskSubmitt
     own = [event for event in events if event.run_id == run_id]
     if not own:
         raise ScoringRefusedError(f"there is no run {run_id!r} in the event log")
-    start = read_event(own[0])
+    start = _read(own[0])
     if not isinstance(start, TaskSubmitted):
         raise ScoringRefusedError(f"run {run_id} does not start with task_submitted")
     if start.mode != Mode.BENCHMARK.value:
         raise ScoringRefusedError(f"run {run_id} is a product run: it has no hidden tests")
-    if not start.ids.task_id.isdigit():
-        raise ScoringRefusedError(f"run {run_id} is not about a benchmark task")
+    _task_number(start)  # refused if the run is not about a benchmark task
     if not _is_final(own[-1].event_type):
         raise ScoringRefusedError(f"run {run_id} has not finished")
     return start
@@ -444,19 +524,17 @@ def _revisions(events: Sequence[Event], run_ids: Sequence[str]) -> list[Revision
     for event in events:
         if event.event_type != RevisionCreated.event_type or event.run_id not in starts:
             continue
-        saved = read_event(event)
+        saved = _read(event)
         if not isinstance(saved, RevisionCreated):
             continue
         if (event.run_id, saved.revision) in seen:
             raise ScoringRefusedError(f"run {event.run_id} has two revisions {saved.revision}")
         seen.add((event.run_id, saved.revision))
         start = starts[event.run_id]
-        if not start.ids.task_id.isdigit():
-            raise ScoringRefusedError(f"run {event.run_id} is not about a benchmark task")
         revisions.append(
             RevisionKey(
                 run_id=event.run_id,
-                task_id=int(start.ids.task_id),
+                task_id=_task_number(start),
                 variant=start.variant,
                 repetition=start.repetition,
                 revision=saved.revision,
