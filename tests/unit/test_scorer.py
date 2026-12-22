@@ -1860,7 +1860,7 @@ def test_a_lock_file_that_cannot_be_written_is_refused_and_removed(
     sweep_id = make_sweep(world)
 
     class FileOnAFullDisk:
-        """Stands for the open lock file: the write fails, leaving the block closes it."""
+        """Stands for the open lock file: the text stays in a buffer, closing it fails."""
 
         def __init__(self, handle: int) -> None:
             self.handle = handle
@@ -1870,9 +1870,10 @@ def test_a_lock_file_that_cannot_be_written_is_refused_and_removed(
 
         def __exit__(self, *error) -> None:
             os.close(self.handle)
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
         def write(self, text: str) -> None:
-            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            """Take the text as a buffered file does: nothing reaches the disk yet."""
 
     sandbox = JudgingSandbox()
 
@@ -1919,6 +1920,25 @@ def test_a_lock_file_is_removed_when_the_scorer_is_stopped_while_writing_it(
 
     assert exit_code == scorer.EXIT_STOPPED_BY_USER
     assert not (world.state / scorer.LOCK_FILE).exists()
+
+
+def test_a_lock_of_another_scorer_is_left_alone_at_the_end(world: World) -> None:
+    # During the pass someone deletes the lock by hand and starts a second scorer, which
+    # writes its own lock. The first scorer must not remove that one when it ends.
+    sweep_id = make_sweep(world)
+    lock = world.state / scorer.LOCK_FILE
+
+    other = f"{os.getpid() + 1}\n"  # any process ID but that of this test process
+
+    class OtherScorerStarts(JudgingSandbox):
+        def execute(self, code, tests, limits):
+            lock.write_text(other, "utf-8")
+            return super().execute(code, tests, limits)
+
+    exit_code = score(OtherScorerStarts(), sweep=sweep_id)
+
+    assert exit_code == 0
+    assert lock.read_text("utf-8") == other
 
 
 def test_the_scorer_reads_the_database_that_the_engine_writes(world: World) -> None:
