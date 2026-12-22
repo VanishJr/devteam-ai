@@ -150,22 +150,35 @@ def sweep_folder(state_dir: Path, sweep_id: str) -> Path:
     return state_dir / SWEEPS_FOLDER / sweep_id
 
 
+def read_manifest(state_dir: Path, sweep_id: str) -> tuple[SweepManifest, str]:
+    """Read the manifest of a sweep once; return it with the SHA-256 of the bytes it was read from.
+
+    Raises `SweepFileError` if it is missing or damaged.
+    """
+    path = sweep_folder(state_dir, sweep_id) / MANIFEST_FILE
+    found = _load(path, SweepManifest)
+    if found is None:
+        raise SweepFileError(f"there is no {path.name} in {path.parent}")
+    if found[0].sweep_id != sweep_id:
+        raise SweepFileError(f"the manifest in the folder of {sweep_id} is of another sweep")
+    return found
+
+
 def load_manifest(state_dir: Path, sweep_id: str) -> SweepManifest:
     """Read the manifest of a sweep. Raises `SweepFileError` if it is missing or damaged."""
-    manifest = _load(sweep_folder(state_dir, sweep_id) / MANIFEST_FILE, SweepManifest)
-    if manifest.sweep_id != sweep_id:
-        raise SweepFileError(f"the manifest in the folder of {sweep_id} is of another sweep")
-    return manifest
+    return read_manifest(state_dir, sweep_id)[0]
 
 
-def manifest_sha256(state_dir: Path, sweep_id: str) -> str:
-    """Return the SHA-256 of a sweep's manifest file, as it is on disk."""
-    return _sha256(sweep_folder(state_dir, sweep_id) / MANIFEST_FILE)
+def read_closure(state_dir: Path, sweep_id: str) -> tuple[SweepClosure, str] | None:
+    """Read the closing record of a sweep once, or return None if the sweep is not closed.
 
-
-def closure_sha256(state_dir: Path, sweep_id: str) -> str:
-    """Return the SHA-256 of a sweep's closing record, as it is on disk."""
-    return _sha256(sweep_folder(state_dir, sweep_id) / CLOSED_FILE)
+    Returns the record with the SHA-256 of the bytes it was read from. Raises
+    `SweepFileError` if the record is damaged or belongs to another sweep.
+    """
+    found = _load(sweep_folder(state_dir, sweep_id) / CLOSED_FILE, SweepClosure)
+    if found is not None and found[0].sweep_id != sweep_id:
+        raise SweepFileError(f"the closing record in the folder of {sweep_id} is of another sweep")
+    return found
 
 
 def load_closure(state_dir: Path, sweep_id: str) -> SweepClosure | None:
@@ -173,37 +186,29 @@ def load_closure(state_dir: Path, sweep_id: str) -> SweepClosure | None:
 
     Raises `SweepFileError` if the record is damaged or belongs to another sweep.
     """
-    path = sweep_folder(state_dir, sweep_id) / CLOSED_FILE
-    if not path.exists():
-        return None
-    closure = _load(path, SweepClosure)
-    if closure.sweep_id != sweep_id:
-        raise SweepFileError(f"the closing record in the folder of {sweep_id} is of another sweep")
-    return closure
+    found = read_closure(state_dir, sweep_id)
+    return None if found is None else found[0]
 
 
-def _sha256(path: Path) -> str:
-    """Return the SHA-256 of a sweep file. Raises `SweepFileError` if it cannot be read."""
+def _load[Model: FrozenModel](path: Path, model: type[Model]) -> tuple[Model, str] | None:
+    """Read a sweep file into `model`, or return None if there is no such file.
+
+    The file is read once: the SHA-256 that is returned with the model is the hash of the
+    very bytes the model was built from, so the two cannot be of different versions of the
+    file. Raises `SweepFileError`, never quoting the file.
+    """
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        content = path.read_bytes()
     except FileNotFoundError:
-        raise SweepFileError(f"there is no {path.name} in {path.parent}") from None
+        return None
     except OSError as error:  # a folder in its place, no permission to read it
         raise SweepFileError(f"{path.name} in {path.parent} cannot be read: {error}") from None
-
-
-def _load[Model: FrozenModel](path: Path, model: type[Model]) -> Model:
-    """Read a sweep file into `model`. Raises `SweepFileError`, never quoting the file."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        raise SweepFileError(f"there is no {path.name} in {path.parent}") from None
+        text = content.decode("utf-8")
     except UnicodeDecodeError:  # its repr holds bytes of the file
         raise SweepFileError(f"{path.name} in {path.parent} is not UTF-8 text") from None
-    except OSError as error:  # a folder in its place, no permission to read it
-        raise SweepFileError(f"{path.name} in {path.parent} cannot be read: {error}") from None
     try:
-        return model.model_validate_json(text)
+        return model.model_validate_json(text), hashlib.sha256(content).hexdigest()
     except ValidationError as error:
         # Name the fields only: pydantic's message would quote the file.
         fields = sorted({_field_name(item) for item in error.errors()})

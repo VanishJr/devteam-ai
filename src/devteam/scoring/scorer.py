@@ -57,10 +57,9 @@ from devteam.domain.events import RevisionCreated, TaskSubmitted, read_event
 from devteam.evaluation.manifest import (
     SweepClosure,
     SweepFileError,
-    closure_sha256,
-    load_closure,
-    load_manifest,
-    manifest_sha256,
+    SweepManifest,
+    read_closure,
+    read_manifest,
 )
 from devteam.orchestrator.state_machine import Mode, is_final
 from devteam.sandbox.base import Sandbox, SandboxLimits
@@ -188,7 +187,8 @@ def _what_to_score(settings: Settings, sweep: str | None, run: str | None) -> Ta
     missing or damaged one refuses the whole command before a pass starts.
     """
     if sweep is not None:
-        load_manifest(settings.state_dir, sweep)  # a malformed id or no manifest: refused first
+        # A malformed id or no manifest: refused first.
+        manifest_file = read_manifest(settings.state_dir, sweep)
     database = settings.state_dir / RUN_TIME_DATABASE
     if not database.exists():
         raise ScoringRefusedError(f"there is no run yet: {database} does not exist")
@@ -198,13 +198,14 @@ def _what_to_score(settings: Settings, sweep: str | None, run: str | None) -> Ta
         events = log.read_all()
         if sweep is not None:
             scope, target = "sweep", sweep
-            closed = _check_closed(settings, log, events, sweep)
+            closed = _check_closed(settings, log, events, manifest_file)
             run_ids = [start.ids.run_id for start in _starts(events) if start.sweep_id == sweep]
         else:
             scope, target = "run", str(run)
             start = _finished_benchmark_run(events, target)
             if start.sweep_id is not None:
-                closed = _check_closed(settings, log, events, start.sweep_id)
+                manifest_file = read_manifest(settings.state_dir, start.sweep_id)
+                closed = _check_closed(settings, log, events, manifest_file)
             else:
                 closed = (_check_outside_a_sweep(log, start), None, None)
             run_ids = [target]
@@ -241,17 +242,25 @@ def _read_only(database: Path) -> sqlite3.Connection:
 
 
 def _check_closed(
-    settings: Settings, log: EventLog, events: Sequence[Event], sweep_id: str
+    settings: Settings,
+    log: EventLog,
+    events: Sequence[Event],
+    manifest_file: tuple[SweepManifest, str],
 ) -> tuple[tuple[int, str], str, str]:
-    """Refuse a sweep that is not closed; return its head and the hashes of its two files."""
-    manifest = load_manifest(settings.state_dir, sweep_id)
-    closure = load_closure(settings.state_dir, sweep_id)
-    if closure is None:
+    """Refuse a sweep that is not closed; return its head and the hashes of its two files.
+
+    `manifest_file` is the manifest as `read_manifest` returned it. Each of the two files is
+    read once, and every check and both recorded hashes are about those bytes.
+    """
+    manifest, manifest_hash = manifest_file
+    sweep_id = manifest.sweep_id
+    closure_file = read_closure(settings.state_dir, sweep_id)
+    if closure_file is None:
         raise ScoringRefusedError(
             f"sweep {sweep_id} is not closed. Only a closed sweep can be scored: the sweep "
             "runner closes a sweep when every run in its manifest is final"
         )
-    manifest_hash = manifest_sha256(settings.state_dir, sweep_id)
+    closure, closure_hash = closure_file
     if closure.manifest_sha256 != manifest_hash:
         raise ScoringRefusedError(f"the manifest of sweep {sweep_id} changed after it was closed")
     if not closure.matches(manifest):
@@ -271,7 +280,7 @@ def _check_closed(
             f"sweep {sweep_id} has events after it was closed, from event {later[0]} on"
         )
     _check_counted_runs(closure, _sweep_runs(events, sweep_id, head[0]))
-    return head, manifest_hash, closure_sha256(settings.state_dir, sweep_id)
+    return head, manifest_hash, closure_hash
 
 
 def _sweep_runs(events: Sequence[Event], sweep_id: str, head_seq: int) -> dict[str, SweepRun]:
