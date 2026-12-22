@@ -29,7 +29,8 @@ What is refused, before anything is written:
 - A revision number that appears twice in one run, a revision whose code is missing from
   the artifact store, and a task without a valid hidden record.
 - Docker that is not running or a sandbox image that is not built.
-- A second `devteam score` while one is running (`scores.lock` in the state folder).
+- A second `devteam score` while one is running (`scores.lock` in the state folder), and
+  a scores database that SQLite cannot open or start a pass in.
 
 Each command is a new pass of the scores database, which records what was scored: the
 head, the image, every limit of the sandbox, the hashes of the sweep's two files, and one
@@ -156,8 +157,10 @@ def score_command(
     the sandbox tag, before the first execution and after the last.
 
     Exit codes: 0 when the pass is complete, 3 when it is complete but differs from the
-    previous one, 1 when scoring was refused or stopped, 130 when stopped by Ctrl-C. The
-    command never returns 2 itself: that is argparse's code for a wrong command line.
+    previous one, 1 when scoring was refused or stopped, 130 when stopped by Ctrl-C. Also
+    1, with a message that says so, when the pass is complete but the scores database
+    failed before it could be compared. The command never returns 2 itself: that is
+    argparse's code for a wrong command line.
     """
     if (sweep is None) == (run is None):
         return _refuse("give either --sweep or --run")
@@ -637,44 +640,38 @@ def _score(
     sandbox: Sandbox,
     image_check: Callable[[], str],
 ) -> int:
-    """Score every revision in a new pass, finish it and compare it with the previous one."""
+    """Score every revision in a new pass, finish it and compare it with the previous one.
+
+    What an SQLite error of the scores database means depends on when it happens. Before
+    the pass has started, the command is refused. During the pass, the pass stops and does
+    not count. After the pass is finished it counts, and only its comparison is missing.
+    """
     conditions = target.conditions
     path = scores_path(settings)
-    with closing(open_scores(path)) as scores:
-        earlier = finished_passes(scores, conditions.scope, conditions.target_id)
-        pass_id = start_pass(scores, conditions)
-        what = f"{conditions.scope} {conditions.target_id}"
-        print(f"pass {pass_id} of {what}: {len(target.revisions)} revisions to score", flush=True)
-        if target.other_runs:
-            print(
-                f"{target.other_runs} run(s) of the sweep are for no entry of its manifest "
-                "and are not scored"
-            )
-        solved = 0
-        for number, (revision, code) in enumerate(target.revisions, start=1):
+    try:
+        with closing(open_scores(path)) as scores:
+            earlier = finished_passes(scores, conditions.scope, conditions.target_id)
+            pass_id = start_pass(scores, conditions)
             try:
-                record = target.records[revision.task_id]
-                result = run_suites(code, record, sandbox, target.limits)
-            except SandboxUnavailable as error:
-                raise ScoringStoppedError(f"Docker failed: {error}") from None
-            if result.image != conditions.image:
-                raise ScoringStoppedError(
-                    f"the sandbox image changed during the pass: {conditions.image} became "
-                    f"{result.image}"
+                solved = _score_revisions(scores, pass_id, target, sandbox, image_check)
+            except sqlite3.Error as error:
+                raise ScoringStoppedError(f"the scores database {path} failed: {error}") from None
+            print(
+                f"pass {pass_id} complete: {len(target.revisions)} revisions scored, {solved} "
+                f"of them pass both hidden suites. Scores: {path}"
+            )
+            if not earlier:
+                return 0
+            try:
+                differences = compare_passes(scores, earlier[-1], pass_id)
+            except sqlite3.Error as error:
+                return _refuse(
+                    f"pass {pass_id} is complete and counts, but it could not be compared "
+                    f"with pass {earlier[-1]}: the scores database {path} failed: {error}. "
+                    "A pass scored after this one is compared with it"
                 )
-            add_result(scores, pass_id, revision, result)
-            solved += result.solved
-            if number % PROGRESS_EVERY == 0:
-                print(f"{number} of {len(target.revisions)} revisions scored", flush=True)
-        _check_image_after(conditions.image, image_check)
-        finish_pass(scores, pass_id, len(target.revisions))
-        print(
-            f"pass {pass_id} complete: {len(target.revisions)} revisions scored, {solved} of "
-            f"them pass both hidden suites. Scores: {path}"
-        )
-        if not earlier:
-            return 0
-        differences = compare_passes(scores, earlier[-1], pass_id)
+    except sqlite3.Error as error:  # while opening it or starting the pass
+        raise ScoringRefusedError(f"the scores database {path} cannot be used: {error}") from None
     if not differences:
         print(f"Same conditions and results as pass {earlier[-1]}.")
         return 0
@@ -682,6 +679,43 @@ def _score(
     for line in differences:
         print(f"  {line}")
     return EXIT_DIFFERS
+
+
+def _score_revisions(
+    scores: sqlite3.Connection,
+    pass_id: int,
+    target: Target,
+    sandbox: Sandbox,
+    image_check: Callable[[], str],
+) -> int:
+    """Score every revision of a started pass and finish it; return how many are solved."""
+    conditions = target.conditions
+    what = f"{conditions.scope} {conditions.target_id}"
+    print(f"pass {pass_id} of {what}: {len(target.revisions)} revisions to score", flush=True)
+    if target.other_runs:
+        print(
+            f"{target.other_runs} run(s) of the sweep are for no entry of its manifest "
+            "and are not scored"
+        )
+    solved = 0
+    for number, (revision, code) in enumerate(target.revisions, start=1):
+        try:
+            record = target.records[revision.task_id]
+            result = run_suites(code, record, sandbox, target.limits)
+        except SandboxUnavailable as error:
+            raise ScoringStoppedError(f"Docker failed: {error}") from None
+        if result.image != conditions.image:
+            raise ScoringStoppedError(
+                f"the sandbox image changed during the pass: {conditions.image} became "
+                f"{result.image}"
+            )
+        add_result(scores, pass_id, revision, result)
+        solved += result.solved
+        if number % PROGRESS_EVERY == 0:
+            print(f"{number} of {len(target.revisions)} revisions scored", flush=True)
+    _check_image_after(conditions.image, image_check)
+    finish_pass(scores, pass_id, len(target.revisions))
+    return solved
 
 
 def _check_image_after(image: str, image_check: Callable[[], str]) -> None:
