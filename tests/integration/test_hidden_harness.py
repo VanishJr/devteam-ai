@@ -8,6 +8,8 @@ do not read it (AGENTS.md rule 1). Everything runs only inside the container.
 
 import shutil
 import subprocess
+import uuid
+from collections.abc import Iterator
 
 import pytest
 
@@ -60,18 +62,32 @@ def docker_is_running() -> bool:
 
 
 @pytest.fixture(scope="module")
-def sandbox() -> DockerSandbox:
-    """Build the sandbox image from the Dockerfile (cached after the first build)."""
+def sandbox() -> Iterator[DockerSandbox]:
+    """Build the sandbox image from the Dockerfile (cached after the first build).
+
+    It is built under a tag of its own, not DEFAULT_IMAGE: a test run then does not move the
+    tag that a running sweep, preflight, scoring pass or dashboard reads, and a build of
+    DEFAULT_IMAGE elsewhere cannot remove the image that these tests run.
+    """
     if not docker_is_running():
         pytest.skip("no Docker daemon is running")
+    own_tag = f"{DEFAULT_IMAGE}-test-{uuid.uuid4().hex[:12]}"
     build = subprocess.run(  # noqa: S603
-        ["docker", "build", "--provenance=false", "--tag", DEFAULT_IMAGE, str(IMAGE_DIR)],  # noqa: S607
+        ["docker", "build", "--provenance=false", "--tag", own_tag, str(IMAGE_DIR)],  # noqa: S607
         capture_output=True,
         text=True,
         check=False,
     )
     assert build.returncode == 0, build.stderr[-3000:]
-    return DockerSandbox()
+    yield DockerSandbox(image=own_tag)
+    removal = subprocess.run(  # noqa: S603
+        ["docker", "image", "rm", own_tag],  # noqa: S607
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
+    )
+    assert removal.returncode == 0, removal.stderr
 
 
 def test_a_correct_solution_passes(sandbox) -> None:
