@@ -348,11 +348,18 @@ def run_entry(world: World, engine: Engine, task_id: int, **arguments) -> str:
     return engine.run_in_sweep(task, **arguments)
 
 
-def hand_written_run(sweep_id: str, task_id: int, codes: list[str], numbers: list[int]) -> str:
+def hand_written_run(
+    sweep_id: str,
+    task_id: int,
+    codes: list[str],
+    numbers: list[int],
+    variant: str = "single-oneshot",
+) -> str:
     """Write a finished run of a sweep event by event, with one revision per code.
 
-    The engine of v0.1 writes one revision per run; the loop of B-22 writes several. This
-    run stands in for one of those: its revisions carry `numbers`, the last one is final.
+    The engine of v0.1 writes one revision per run and runs one variant; the loop of B-22
+    writes several revisions and runs the others. This run stands in for one of those: its
+    revisions carry `numbers`, the last one is final.
     """
     run_id = f"hand-written-{task_id}"
     ids = EventIds(
@@ -366,7 +373,7 @@ def hand_written_run(sweep_id: str, task_id: int, codes: list[str], numbers: lis
             TaskSubmitted(
                 ids=ids,
                 task_hash=task_hash,
-                variant="single-oneshot",
+                variant=variant,
                 mode="benchmark",
                 sweep_id=sweep_id,
                 repetition=1,
@@ -818,6 +825,53 @@ def test_only_the_runs_of_the_scored_sweep_are_scored(world: World) -> None:
     assert scored == {run.run_id for run in closure.runs}
     assert outside not in scored
     assert not scored & {run.run_id for run in load_closure(world.state, other).runs}
+
+
+def sweep_with_runs_outside_its_manifest(world: World) -> tuple[list[str], list[str]]:
+    """Close `SWEEP_ID` over tasks 11 and 12 with three more runs that name it.
+
+    Returns the ids of the runs of the manifest and of the three others: one on a task,
+    one of a repetition and one of a variant that the manifest does not list.
+    """
+    manifest = manifest_of(SWEEP_ID, [11, 12], 1)
+    write_sweep_file(world, MANIFEST_FILE, manifest)
+    engine = make_engine()
+    counted = [
+        CountedRun(**entry.model_dump(), run_id=run_entry(world, engine, entry.task_id))
+        for entry in manifest.entries
+    ]
+    others = [
+        run_entry(world, engine, 13),
+        run_entry(world, engine, 11, repetition=2),
+        hand_written_run(SWEEP_ID, 12, ["def f():\n    return 'CORRECT'\n"], [1], variant="team"),
+    ]
+    close_sweep(world, manifest, counted)
+    return [run.run_id for run in counted], others
+
+
+def test_a_run_of_the_sweep_outside_its_manifest_is_not_scored(world: World, capsys) -> None:
+    official, _ = sweep_with_runs_outside_its_manifest(world)
+
+    exit_code = score(sweep=SWEEP_ID)
+
+    with closing(scores_db()) as conn:
+        rows = read_pass(conn, 1)
+    assert exit_code == 0
+    assert {row.revision.run_id for row in rows} == set(official)
+    assert "3 run(s) of the sweep are for no entry of its manifest" in capsys.readouterr().out
+
+
+def test_a_run_outside_the_manifest_of_its_sweep_is_refused(world: World, capsys) -> None:
+    # Task 13 is a dev task here, but a run could name a closed sweep to get around the
+    # rule that outside a sweep only dev tasks are scored.
+    official, others = sweep_with_runs_outside_its_manifest(world)
+
+    exit_codes = [score(run=run_id) for run_id in others]
+
+    assert exit_codes == [1, 1, 1]
+    assert capsys.readouterr().err.count("it is for no entry of its manifest") == 3
+    assert not scores_path(Settings()).exists()
+    assert score(run=official[0]) == 0
 
 
 def test_every_revision_of_a_run_is_scored(world: World) -> None:

@@ -1,10 +1,12 @@
 """Run saved code revisions against the hidden tests in the sandbox (`devteam score`).
 
 `devteam score --sweep SWEEP_ID` scores a closed sweep; `devteam score --run RUN_ID` scores
-one finished benchmark run. Both run every saved revision (every `revision_created` event)
-against both hidden suites with the harness of B-07, one execution at a time
-(docs/protocol.md, section 10), and store the results in the scores database
-(`scoring.scores`), never in the run-time database, which is opened read-only.
+one finished benchmark run. A sweep is the runs of the entries of its manifest, whether
+they count, were interrupted or were voided; a run that names the sweep for any other task,
+variant or repetition is not scored. Both commands run every saved revision (every
+`revision_created` event) against both hidden suites with the harness of B-07, one
+execution at a time (docs/protocol.md, section 10), and store the results in the scores
+database (`scoring.scores`), never in the run-time database, which is opened read-only.
 
 What is refused, before anything is written:
 
@@ -16,9 +18,10 @@ What is refused, before anything is written:
   with a final event before the head, and be the run of its entry with the highest start
   number (a voided run starts again with the next one, #91; a run without one is start 1).
   So all generation of a sweep is over before its scoring starts (protocol, section 9).
-- A run that has not finished, a product run (it has no hidden tests), and a run of a sweep
-  that is not closed. A run outside a sweep must be about a dev task, and the event log
-  must pass `EventLog.verify`.
+- A run that has not finished, a product run (it has no hidden tests), a run of a sweep
+  that is not closed, and a run that names a sweep but is for no entry of its manifest. A
+  run outside a sweep must be about a dev task, and the event log must pass
+  `EventLog.verify`.
 - A revision number that appears twice in one run, a revision whose code is missing from
   the artifact store, and a task without a valid hidden record.
 - Docker that is not running or a sandbox image that is not built.
@@ -55,9 +58,11 @@ from devteam.benchmark.public import load_task_ids
 from devteam.config import Settings
 from devteam.domain.events import RevisionCreated, TaskSubmitted, read_event
 from devteam.evaluation.manifest import (
+    EntryKey,
     SweepClosure,
     SweepFileError,
     SweepManifest,
+    entry_key,
     read_closure,
     read_manifest,
 )
@@ -109,13 +114,15 @@ class Target:
     """What one pass scores: its conditions, and every revision with its code.
 
     `limits` are the limits of every execution of the pass and `records` the hidden records
-    of its tasks, by task ID: the ones that `conditions` names.
+    of its tasks, by task ID: the ones that `conditions` names. `other_runs` counts the runs
+    that name the sweep but are for no entry of its manifest; they are not scored.
     """
 
     conditions: PassConditions
     revisions: list[tuple[RevisionKey, str]]
     limits: SandboxLimits
     records: Mapping[int, HiddenRecord]
+    other_runs: int = 0
 
 
 @dataclass(frozen=True)
@@ -193,19 +200,25 @@ def _what_to_score(settings: Settings, sweep: str | None, run: str | None) -> Ta
     if not database.exists():
         raise ScoringRefusedError(f"there is no run yet: {database} does not exist")
     scope: Scope
+    other_runs = 0
     with closing(_read_only(database)) as conn:
         log = EventLog(conn)
         events = log.read_all()
         if sweep is not None:
             scope, target = "sweep", sweep
             closed = _check_closed(settings, log, events, manifest_file)
-            run_ids = [start.ids.run_id for start in _starts(events) if start.sweep_id == sweep]
+            run_ids, other_runs = _manifest_runs(events, manifest_file[0])
         else:
             scope, target = "run", str(run)
             start = _finished_benchmark_run(events, target)
             if start.sweep_id is not None:
                 manifest_file = read_manifest(settings.state_dir, start.sweep_id)
                 closed = _check_closed(settings, log, events, manifest_file)
+                if target not in _manifest_runs(events, manifest_file[0])[0]:
+                    raise ScoringRefusedError(
+                        f"run {target} names sweep {start.sweep_id}, but it is for no entry "
+                        "of its manifest: of a sweep only the runs of its manifest are scored"
+                    )
             else:
                 closed = (_check_outside_a_sweep(log, start), None, None)
             run_ids = [target]
@@ -224,7 +237,7 @@ def _what_to_score(settings: Settings, sweep: str | None, run: str | None) -> Ta
         hidden_sha256=_records_sha256(records),
         **limit_conditions(limits),
     )
-    return Target(conditions, revisions, limits, records)
+    return Target(conditions, revisions, limits, records, other_runs)
 
 
 def _read_only(database: Path) -> sqlite3.Connection:
@@ -298,12 +311,40 @@ def _sweep_runs(events: Sequence[Event], sweep_id: str, head_seq: int) -> dict[s
             last[event.run_id] = event.event_type
     return {
         run_id: SweepRun(
-            key=(int(start.ids.task_id), start.variant, start.repetition or 1),
+            key=_entry_of(start),
             start=start.start or 1,  # a first start stores no start number
             final=_is_final(last[run_id]),
         )
         for run_id, start in starts.items()
     }
+
+
+def _entry_of(start: TaskSubmitted) -> EntryKey:
+    """Return the key of the manifest entry a run of a sweep is for: task, variant, repetition."""
+    task_id = start.ids.task_id
+    if not (task_id.isascii() and task_id.isdigit()):
+        raise ScoringRefusedError(f"run {start.ids.run_id} is not about a benchmark task")
+    return (int(task_id), start.variant, start.repetition or 1)
+
+
+def _manifest_runs(events: Sequence[Event], manifest: SweepManifest) -> tuple[list[str], int]:
+    """Return the runs of a sweep that are for an entry of its manifest, oldest first.
+
+    Only the runs of the manifest are official (protocol, section 10). Every run of an
+    entry is returned, whether it counts, was interrupted or was voided. The second value
+    is the number of runs that name the sweep but are for no entry: they are never scored,
+    so a run of a task outside the manifest cannot get a score by naming a closed sweep.
+    """
+    entries = {entry_key(entry) for entry in manifest.entries}
+    run_ids, other_runs = [], 0
+    for start in _starts(events):
+        if start.sweep_id != manifest.sweep_id:
+            continue
+        if _entry_of(start) in entries:
+            run_ids.append(start.ids.run_id)
+        else:
+            other_runs += 1
+    return run_ids, other_runs
 
 
 def _check_counted_runs(closure: SweepClosure, runs: dict[str, SweepRun]) -> None:
@@ -496,6 +537,11 @@ def _score(
         pass_id = start_pass(scores, conditions)
         what = f"{conditions.scope} {conditions.target_id}"
         print(f"pass {pass_id} of {what}: {len(target.revisions)} revisions to score", flush=True)
+        if target.other_runs:
+            print(
+                f"{target.other_runs} run(s) of the sweep are for no entry of its manifest "
+                "and are not scored"
+            )
         solved = 0
         for number, (revision, code) in enumerate(target.revisions, start=1):
             try:
