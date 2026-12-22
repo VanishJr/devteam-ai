@@ -277,8 +277,7 @@ def _sweep_runs(events: Sequence[Event], sweep_id: str, head_seq: int) -> dict[s
     return {
         run_id: SweepRun(
             key=(int(start.ids.task_id), start.variant, start.repetition or 1),
-            # `start` arrives on task_submitted with #91. Before it, every run is start 1.
-            start=getattr(start, "start", None) or 1,
+            start=start.start or 1,  # a first start stores no start number
             final=_is_final(last[run_id]),
         )
         for run_id, start in starts.items()
