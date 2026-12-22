@@ -50,9 +50,10 @@ switches the retries of its SDK off and turns the SDK's errors into the two type
 here: `TransientProviderError` for a rate limit or a server error, `ProviderError` for
 everything else. When the last attempt still fails with a transient error, the gateway
 raises `ProviderUnavailableError`: an outage that outlasts the retries is an infrastructure
-failure, and such a run is voided, not scored (docs/protocol.md, section 10). A refusal
-and a cut-off response are not errors. They come back as responses with `stop` set, and
-the gateway does not repeat them, except that a cut-off response that exhausts the budget
+failure. Whether such a run is voided or resumed is a rule of the protocol
+(docs/protocol.md, section 10), applied by the sweep runner (B-18). A refusal and a
+cut-off response are not errors. They come back as responses with `stop` set, and the
+gateway does not repeat them, except that a cut-off response that exhausts the budget
 ends the run, as described above.
 
 Requirements (docs/requirements.md): F12, N5, N6.
