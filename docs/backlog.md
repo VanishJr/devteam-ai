@@ -383,7 +383,11 @@ held-out.
       come from one table in `devteam.llm.pricing`.
 - [ ] Runs execute at a fixed concurrency, with variants interleaved in a seeded order.
 - [ ] A restarted sweep continues without repeating a completed call.
-- [ ] When every run is final, the sweep is closed and the head hash of its event log is recorded.
+- [ ] When every entry of the manifest has a run that counts (protocol, section 10), the sweep is
+      closed and the head hash of its event log is recorded.
+- [ ] The sweep is not closed while an entry of the manifest has no run that counts: it has no
+      run yet, or no run with its highest start number has a final event. The command then names
+      the entries that block closing.
 - [ ] `devteam report` prints pass rate, tokens and USD per variant for a scored sweep.
 
 **Requirements:** E1, E2, N5
@@ -566,7 +570,7 @@ Outlines. Each item gets full acceptance criteria when v0.2 is released.
 
 | ID | Item | Priority | Requirements | Done when |
 |---|---|---|---|---|
-| B-34 | Official sweep on the held-out set | P0 | E1, E2, E3 | 1,500 runs from the manifest are final and the sweep is closed, within the USD cap |
+| B-34 | Official sweep on the held-out set | P0 | E1, E2, E3 | Each of the 1,500 entries of the manifest has a run that counts and the sweep is closed, within the USD cap |
 | B-35 | Scoring, leak audit and analysis of the official sweep | P0 | E1, E6, N7 | Two scoring passes agree; the audit reports no leak; the decision rule gives its verdict |
 | B-36 | Extension-set sweep | P1 | E1 | Run under the same frozen protocol, in the buffer week after v1.0, if the rule in protocol section 11 allows |
 | B-37 | Evaluation report | P0 | E6, R8 | Every failed task is listed by cause; cost and trade-offs are reported; the report can be regenerated from stored data |
