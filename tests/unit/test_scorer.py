@@ -82,9 +82,12 @@ SWEEP_ID = "sweep-20261221T150000Z-0000000a"
 SECRET = "hidden-text-that-must-never-be-stored"
 
 
-def hidden_record(task_id: int) -> HiddenRecord:
-    """A made-up record: two asserts and an MBPP+ script, each with the secret text."""
-    marker = f"devteam-marker-{task_id:032x}"
+def hidden_record(task_id: int, split: int = 0) -> HiddenRecord:
+    """A made-up record: two asserts and an MBPP+ script, each with the secret text.
+
+    Every split gives a record a new marker; `split` stands for which split wrote it.
+    """
+    marker = f"devteam-marker-{(split << 64) + task_id:032x}"
     return HiddenRecord(
         task_id=task_id,
         entry_point="f",
@@ -1037,6 +1040,26 @@ def test_a_pass_records_the_hashes_of_the_files_that_closed_the_sweep(world: Wor
 
 
 # --- Review of #90: comparing passes ---
+
+
+def test_a_pass_on_other_hidden_records_is_reported_as_different(world: World, capsys) -> None:
+    # `devteam data split --force` between two passes writes every hidden record again with
+    # a new marker. Here one record of the sweep is replaced that way; the tests are the same.
+    sweep_id = make_sweep(world)
+    score(sweep=sweep_id)
+    (world.hidden / "12.json").write_text(hidden_record(12, split=1).model_dump_json(), "utf-8")
+    capsys.readouterr()
+
+    exit_code = score(sweep=sweep_id)
+
+    with closing(scores_db()) as conn:
+        before, after = (read_conditions(conn, pass_id).hidden_sha256 for pass_id in (1, 2))
+        assert read_pass(conn, 1) == read_pass(conn, 2)
+    out = capsys.readouterr().out
+    assert exit_code == scorer.EXIT_DIFFERS
+    assert before != after
+    assert "1 difference(s) from pass 1:" in out
+    assert f"pass condition hidden_sha256: {before} -> {after}" in out
 
 
 def test_a_pass_records_every_limit_that_the_sandbox_was_given(
