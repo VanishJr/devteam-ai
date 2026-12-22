@@ -8,8 +8,9 @@ timeout and later tests as not run.
 
 How one execution works:
 
-1. `docker run` starts a new container from the sandbox image (folder `image/`) with every
-   limit as a flag, and the code and tests are sent to its runner on stdin.
+1. `docker run` starts a new container from the sandbox image (folder `image/`), by its
+   image ID, with every limit as a flag, and the code and tests are sent to its runner on
+   stdin.
 2. The runner prints one JSON line per event: started, loaded, one result per finished
    test, done.
 3. The host waits at most `timeout_s`, then kills the container. It also kills it when the
@@ -29,10 +30,21 @@ The image is built with `build_command(DEFAULT_IMAGE)`. Its `--provenance=false`
 build from the cache give the same image ID again: by default BuildKit adds a record with
 the build time, so every build gets a new ID.
 
+Which image runs: at its first execution or `image_ref()` call, a sandbox asks Docker
+which image its tag names (and again at each later call until Docker names an image ID),
+and starts every container from that image ID. Each report names that image as tag and
+ID, for example `devteam-sandbox:3@sha256:...`. A tag moved to another image later never
+makes the sandbox run that image: it keeps its own image as long as Docker keeps it, and
+once Docker has removed it, every execution raises SandboxUnavailable. With the
+containerd image store, a new build of the tag removes the old image if no other tag
+names it. The sandbox does not hold its image against that on purpose: it would need a
+tag per image that nobody removes. A new sandbox reads the tag again.
+
 Requirements (docs/requirements.md): N1, N2, E4.
 """
 
 import json
+import re
 import subprocess
 import threading
 import time
@@ -48,7 +60,8 @@ IMAGE_DIR = Path(__file__).parent / "image"  # Dockerfile and runner.py
 DEFAULT_IMAGE = "devteam-sandbox:3"  # raise the number when the image changes
 CONTAINER_LABEL = "devteam.sandbox"  # every sandbox container carries it, for cleanup checks
 SANDBOX_USER = "10001:10001"  # the non-root user created in the Dockerfile
-DOCKER_CALL_TIMEOUT_S = 30  # for docker kill, inspect, rm and image inspect
+DOCKER_CALL_TIMEOUT_S = 30  # for docker kill, inspect, rm, image inspect and image ls
+IMAGE_ID_PATTERN = re.compile(r"sha256:[0-9a-f]{64}")  # an ID as `docker image inspect` gives it
 # The event stream escapes every non-ASCII character, so it can be several times longer
 # than the output it carries. Far beyond this, the runner is not in control any more.
 STREAM_FACTOR = 8
@@ -67,7 +80,10 @@ def build_command(tag: str) -> str:
 
 
 def docker_run_command(docker: str, name: str, image: str, limits: SandboxLimits) -> list[str]:
-    """Return the `docker run` command line of one execution, with every limit as a flag."""
+    """Return the `docker run` command line of one execution, with every limit as a flag.
+
+    `DockerSandbox` passes an image ID as `image`, never a tag.
+    """
     return [
         docker,
         "run",
@@ -290,10 +306,16 @@ class DockerSandbox:
     """Implements the `Sandbox` protocol with one new Docker container per execution."""
 
     def __init__(self, image: str = DEFAULT_IMAGE, docker: str = "docker") -> None:
-        """Use the image `image` (a tag) and the Docker command line program `docker`."""
+        """Use the image tag `image` and the Docker command line program `docker`.
+
+        At the first execution or `image_ref()` call (and again at each later call until
+        Docker names an image ID), Docker is asked which image the tag names; every
+        container of this sandbox starts from that image ID.
+        """
         self.image = image
         self.docker = docker
-        self._image_ref: str | None = None
+        self._image_id: str | None = None
+        self._image_lock = threading.Lock()  # executions may run in parallel threads
 
     def execute(
         self, code: str, tests: Sequence[TestCase], limits: SandboxLimits
@@ -306,6 +328,7 @@ class DockerSandbox:
         """
         tests = list(tests)
         _check_unique_test_ids(tests)
+        image_id = self._pinned_image_id()  # the container starts from this ID, not the tag
         image_ref = self.image_ref()
         name = f"devteam-sandbox-{uuid.uuid4().hex[:12]}"
         payload = json.dumps(
@@ -317,7 +340,7 @@ class DockerSandbox:
         ).encode("utf-8")
 
         started = time.monotonic()
-        process = self._start(docker_run_command(self.docker, name, self.image, limits))
+        process = self._start(docker_run_command(self.docker, name, image_id, limits))
         try:
             stream = _StreamReader(
                 process.stdout,
@@ -371,6 +394,15 @@ class DockerSandbox:
                 )
             elif not message:
                 message = "the runner reported no start; if the image is old, build the image again"
+            if state is None and self._image_is_gone(image_id):
+                # Docker would only say "No such image: sha256:...", while the tag may exist.
+                message = (
+                    f"the sandbox image {image_ref} was removed from Docker after this sandbox "
+                    f"began to use it, for example by a new build of the tag {self.image}. "
+                    f"Start the command or the dashboard again, so that the tag is read "
+                    f"again; if the tag is gone, build the image first: "
+                    f"{build_command(self.image)}"
+                )
             unavailable = SandboxUnavailable(f"docker could not start the sandbox: {message}")
             if problem is not None:
                 unavailable.add_note(problem)
@@ -403,17 +435,48 @@ class DockerSandbox:
         )
 
     def image_ref(self) -> str:
-        """Return the image tag with its ID, for example `devteam-sandbox:3@sha256:...`."""
-        if self._image_ref is None:
-            result = self._docker("image", "inspect", "--format", "{{.Id}}", self.image)
-            if result is None or result.returncode != 0:
-                raise SandboxUnavailable(
-                    f"the sandbox image {self.image} was not found, or Docker is not running. "
-                    f"Start Docker, then build the image: "
-                    f"{build_command(self.image)}"
-                )
-            self._image_ref = f"{self.image}@{result.stdout.strip()}"
-        return self._image_ref
+        """Return the tag with the first image ID that Docker named for it.
+
+        For example `devteam-sandbox:3@sha256:...`. Every container of this sandbox starts
+        from that ID, so this is the image that ran, even if the tag has been moved since.
+        Raises SandboxUnavailable while Docker names no image ID for the tag.
+        """
+        return f"{self.image}@{self._pinned_image_id()}"
+
+    def _pinned_image_id(self) -> str:
+        """Return the image ID that every container of this sandbox starts from.
+
+        Each call asks Docker which image the tag names until Docker has named an image
+        ID; later calls return that ID. The lock makes parallel first executions wait for
+        one answer, so that they cannot start from two different images.
+        """
+        with self._image_lock:
+            if self._image_id is None:
+                result = self._docker("image", "inspect", "--format", "{{.Id}}", self.image)
+                if result is None or result.returncode != 0:
+                    raise SandboxUnavailable(
+                        f"the sandbox image {self.image} was not found, or Docker is not "
+                        f"running. Start Docker, then build the image: "
+                        f"{build_command(self.image)}"
+                    )
+                image_id = result.stdout.strip()
+                if IMAGE_ID_PATTERN.fullmatch(image_id) is None:
+                    raise SandboxUnavailable(
+                        f"Docker gave {image_id!r} as the ID of the sandbox image "
+                        f"{self.image}, which is not an image ID (sha256: and 64 hex digits)"
+                    )
+                self._image_id = image_id
+            return self._image_id
+
+    def _image_is_gone(self, image_id: str) -> bool:
+        """True only if Docker lists its images and `image_id` is not among them.
+
+        When Docker does not answer, the image may still be there: False.
+        """
+        listing = self._docker("image", "ls", "--all", "--quiet", "--no-trunc")
+        if listing is None or listing.returncode != 0:
+            return False
+        return image_id not in listing.stdout.split()
 
     def _start(self, command: list[str]) -> subprocess.Popen[bytes]:
         """Start the `docker run` client process with pipes for stdin, stdout and stderr."""

@@ -9,7 +9,10 @@ import ast
 import inspect
 import io
 import json
+import re
 import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -27,6 +30,8 @@ from devteam.sandbox.docker_runner import (
 )
 
 TESTS = [TestCase(test_id=name, source="pass") for name in ("t1", "t2", "t3")]
+IMAGE_ID = "sha256:" + "a" * 64
+OTHER_ID = "sha256:" + "b" * 64
 
 
 def result_event(test_id: str, outcome: str = "pass", **changes) -> dict:
@@ -77,29 +82,33 @@ class FinishedProcess:
 class ScriptedDocker(DockerSandbox):
     """A DockerSandbox that starts nothing: Docker's answers are scripted, its calls kept.
 
-    Each keyword names a docker subcommand (`image`, `inspect`, `rm`, `ps`) and gives its
-    exit code, stdout and stderr, or an exception to raise. By default the container ran,
-    ended and is removed.
+    Each keyword names a docker subcommand (`image_inspect`, `image_ls`, `inspect`, `rm`,
+    `ps`, ...) and gives its exit code, stdout and stderr, or an exception to raise. By
+    default the tag names IMAGE_ID, and the container ran, ended and is removed.
     """
 
     def __init__(self, **answers: tuple[int, str, str] | BaseException) -> None:
         super().__init__()
         self.answers = {
-            "image": (0, "sha256:abc\n", ""),
+            "image_inspect": (0, f"{IMAGE_ID}\n", ""),
+            "image_ls": (0, f"{OTHER_ID}\n{IMAGE_ID}\n", ""),
             "inspect": (0, '{"ExitCode": 0, "OOMKilled": false}', ""),
             "rm": (0, "", ""),
             "ps": (0, "", ""),
         } | answers
         self.process = FinishedProcess()
         self.calls: list[tuple[str, ...]] = []
+        self.run_commands: list[list[str]] = []
 
     def _start(self, command: list[str]) -> FinishedProcess:
         self.calls.append(tuple(command[1:3]))  # ("run", "--name=...")
+        self.run_commands.append(command)
         return self.process
 
     def _docker(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         self.calls.append(arguments)
-        answer = self.answers[arguments[0]]
+        key = f"image_{arguments[1]}" if arguments[0] == "image" else arguments[0]
+        answer = self.answers[key]
         if isinstance(answer, BaseException):
             raise answer
         return subprocess.CompletedProcess(arguments, *answer)
@@ -488,6 +497,136 @@ def test_when_docker_stops_answering_the_start_error_carries_the_removal_warning
         docker.execute("", TESTS, SandboxLimits())
 
     assert any("may not have been removed" in note for note in raised.value.__notes__)
+
+
+# --- The image: one sandbox starts every container from one image ID ---
+
+
+def test_every_container_starts_from_the_image_id_not_the_tag() -> None:
+    docker = ScriptedDocker()
+
+    report = docker.execute("", TESTS, SandboxLimits())
+
+    assert docker.run_commands[0][-1] == IMAGE_ID
+    assert docker.image not in docker.run_commands[0]
+    assert report.image == f"{docker_runner.DEFAULT_IMAGE}@{IMAGE_ID}"
+
+
+def test_a_tag_moved_after_the_first_execution_does_not_change_the_image() -> None:
+    docker = ScriptedDocker()
+    first = docker.execute("", TESTS, SandboxLimits())
+    docker.answers["image_inspect"] = (0, f"{OTHER_ID}\n", "")  # the tag names another image
+    docker.process = FinishedProcess()
+
+    second = docker.execute("", TESTS, SandboxLimits())
+
+    assert [command[-1] for command in docker.run_commands] == [IMAGE_ID, IMAGE_ID]
+    assert second.image == first.image == docker.image_ref()
+    assert [call for call in docker.calls if call[0] == "image"] == [
+        ("image", "inspect", "--format", "{{.Id}}", docker.image)
+    ]
+
+
+class SlowMovingTag(ScriptedDocker):
+    """Docker takes a while to answer which image the tag names, and each answer is new.
+
+    Every `docker run` gets a process of its own, so executions can run in parallel.
+    """
+
+    def _start(self, command: list[str]) -> FinishedProcess:
+        self.run_commands.append(command)
+        return FinishedProcess()
+
+    def _docker(self, *arguments: str) -> subprocess.CompletedProcess[str]:
+        if arguments[:2] != ("image", "inspect"):
+            return super()._docker(*arguments)
+        time.sleep(0.05)  # the other threads arrive while this one waits
+        self.calls.append(arguments)
+        answer = f"sha256:{self.calls.count(arguments):064x}\n"
+        return subprocess.CompletedProcess(arguments, 0, answer, "")
+
+
+def test_parallel_first_executions_ask_docker_once_and_share_one_image() -> None:
+    docker = SlowMovingTag()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        reports = list(pool.map(lambda _: docker.execute("", TESTS, SandboxLimits()), range(8)))
+
+    assert len({command[-1] for command in docker.run_commands}) == 1
+    assert len(docker.run_commands) == 8
+    assert {report.image for report in reports} == {f"{docker.image}@{docker.run_commands[0][-1]}"}
+    assert sum(call[:2] == ("image", "inspect") for call in docker.calls) == 1
+
+
+@pytest.mark.parametrize("answer", ["", "sha256:abc\n", "devteam-sandbox:4\n"])
+def test_an_answer_that_is_not_an_image_id_stops_before_docker_run(answer) -> None:
+    docker = ScriptedDocker(image_inspect=(0, answer, ""))
+
+    with pytest.raises(SandboxUnavailable, match="not an image ID"):
+        docker.execute("", TESTS, SandboxLimits())
+
+    assert docker.run_commands == []
+
+
+def test_a_missing_image_or_a_stopped_docker_names_the_build_command() -> None:
+    docker = ScriptedDocker(image_inspect=(1, "", "Error: No such image: devteam-sandbox:3"))
+
+    with pytest.raises(
+        SandboxUnavailable,
+        match=f"{docker.image} was not found, or Docker is not running.*"
+        + re.escape(build_command(docker.image)),
+    ):
+        docker.execute("", TESTS, SandboxLimits())
+
+    assert docker.run_commands == []
+
+
+def test_a_tag_that_was_missing_is_read_again_at_the_next_execution() -> None:
+    docker = ScriptedDocker(image_inspect=(1, "", "Error: No such image: devteam-sandbox:3"))
+    with pytest.raises(SandboxUnavailable, match="was not found"):
+        docker.execute("", TESTS, SandboxLimits())
+    docker.answers["image_inspect"] = (0, f"{IMAGE_ID}\n", "")  # the image is built now
+
+    report = docker.execute("", TESTS, SandboxLimits())
+
+    assert [command[-1] for command in docker.run_commands] == [IMAGE_ID]
+    assert report.image == f"{docker.image}@{IMAGE_ID}"
+    assert sum(call[:2] == ("image", "inspect") for call in docker.calls) == 2
+
+
+def no_such_image(docker: ScriptedDocker, listing: tuple[int, str, str]) -> None:
+    """Script a `docker run` that fails because Docker has no image with IMAGE_ID."""
+    docker.process = FinishedProcess()
+    docker.process.stdout = io.BytesIO()
+    docker.process.stderr = io.BytesIO(f"docker: No such image: {IMAGE_ID}".encode())
+    docker.answers |= {"inspect": (1, "", "Error: No such object"), "image_ls": listing}
+
+
+def test_an_image_removed_after_the_first_execution_is_named_in_the_error() -> None:
+    docker = ScriptedDocker()
+    docker.execute("", TESTS, SandboxLimits())
+    no_such_image(docker, listing=(0, f"{OTHER_ID}\n", ""))
+
+    with pytest.raises(SandboxUnavailable) as raised:
+        docker.execute("", TESTS, SandboxLimits())
+
+    message = str(raised.value)
+    assert f"the sandbox image {docker.image_ref()} was removed from Docker" in message
+    assert f"a new build of the tag {docker.image}" in message
+    assert message.endswith(build_command(docker.image))
+
+
+@pytest.mark.parametrize(
+    "listing",
+    [(0, f"{IMAGE_ID}\n", ""), (1, "", "Cannot connect to the Docker daemon")],
+    ids=["image still listed", "no listing"],
+)
+def test_a_failed_start_is_put_down_to_a_removed_image_only_if_docker_lists_it_gone(listing):
+    docker = ScriptedDocker()
+    no_such_image(docker, listing)
+
+    with pytest.raises(SandboxUnavailable, match="could not start the sandbox: docker: No such"):
+        docker.execute("", TESTS, SandboxLimits())
 
 
 def test_the_build_command_turns_off_the_provenance_record() -> None:
