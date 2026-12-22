@@ -3,10 +3,10 @@
 Three LLM agents, a planner, a coder and a tester, will turn a short programming requirement into
 a Python function that has actually been executed and checked, not just agreed upon.
 
-> **Status (2026-12-22): v0.1 in progress.** Benchmark data, the sandbox, hidden-test scoring,
-> the budgeted LLM gateway, the run engine and a first dashboard page work. The one-shot
-> baseline on the dev set (backlog B-16 to B-19) completes v0.1. What each release contains is
-> in [CHANGELOG.md](CHANGELOG.md); weekly progress is in [PROGRESS.md](PROGRESS.md).
+> **Status (2026-12-22): v0.1 in progress.** Benchmark data, the sandbox, the hidden-test
+> harness, the budgeted LLM gateway, the run engine and a first dashboard page work. The
+> one-shot baseline on the dev set (backlog B-16 to B-19) completes v0.1. What each release
+> contains is in [CHANGELOG.md](CHANGELOG.md); weekly progress is in [PROGRESS.md](PROGRESS.md).
 
 ## What it will do
 
@@ -65,14 +65,20 @@ Copy `.env.example` to `.env` and add your API key there. Never commit `.env`.
 ## Running it
 
 Prepare the benchmark data once, in this order (details under
-[Data and licenses](#data-and-licenses)). The reference check needs the sandbox image above.
+[Data and licenses](#data-and-licenses)):
 
 ```bash
 uv run devteam data fetch     # download MBPP and MBPP+ into data/raw/
 uv run devteam data split     # public records to data/public/, hidden ones to data/hidden/
-uv run devteam preflight      # check every reference solution in the sandbox
-uv run devteam data freeze    # draw the held-out, dev and extension lists into splits/
 ```
+
+The held-out, dev and extension lists are not part of the setup. The team draws them once and
+commits them to `splits/` (backlog B-09); do not draw your own there. Until that commit is on
+`main`, `devteam run` refuses every task.
+
+Optional, to repeat the draw as a check: `uv run devteam preflight` (it needs the sandbox image
+above), then `uv run devteam data freeze --folder "$(mktemp -d)"`, which writes into a temporary
+folder, not into `splits/`. See [splits/README.md](splits/README.md).
 
 Start the dashboard and open http://127.0.0.1:8000. It lists the runs; its form starts a
 `single-oneshot` run on a task you type in, and each run has a page with the code, where it came
@@ -90,7 +96,7 @@ uv run devteam run --task <ID>
 
 Both start runs only with an API key in `.env` and the prompt templates of B-16; without them,
 the dashboard still opens and says why no run can start. The one command that runs the one-shot
-baseline on five dev tasks and prints the scores is added here with B-18 and B-19.
+baseline on five dev tasks and prints the scores is added here with B-16 to B-18.
 
 ## Documentation
 
@@ -115,6 +121,7 @@ reference solutions, each record with a leak marker, to `data/hidden/`. A second
 markers, so it refuses to replace hidden records unless it is run with `--force`; run the leak
 audit of every sweep made with the earlier records first. See the license review in the proposal.
 
-After the reference check (`uv run devteam preflight`), `uv run devteam data freeze` draws the
-held-out, dev and extension lists once and writes them, task IDs only, to `splits/` (see
-[splits/README.md](splits/README.md)).
+After the reference check (`uv run devteam preflight`), the team draws the held-out, dev and
+extension lists once with `uv run devteam data freeze` and commits them, task IDs only, to
+`splits/` (backlog B-09). Nobody else runs that command without `--folder`; see
+[splits/README.md](splits/README.md).

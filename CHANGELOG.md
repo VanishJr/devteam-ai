@@ -7,8 +7,9 @@ details are in [PROGRESS.md](PROGRESS.md); the items and their acceptance criter
 ## v0.1: feasibility and baseline (unreleased)
 
 v0.1 shows that the pieces of the experiment work on their own: benchmark data, an isolated
-sandbox, hidden-test scoring, a budgeted LLM gateway, a run engine with an append-only history,
-and a first dashboard page. The one-shot baseline on five dev tasks completes the release.
+sandbox, a hidden-test harness, a budgeted LLM gateway, a run engine with an append-only
+history, and a first dashboard page. The one-shot baseline on the dev set (B-16 to B-19)
+completes the release.
 
 ### Benchmark data
 
@@ -16,27 +17,30 @@ and a first dashboard page. The one-shot baseline on five dev tasks completes th
   `data/raw/` folder and checks their SHA-256 checksums (B-04, #65).
 - `devteam data split` writes what agents may see (task text and function signature) to
   `data/public/`, and the tests and reference solutions, each record with a leak marker, to
-  `data/hidden/`. It refuses to replace hidden records unless it is run with `--force` (B-05, #67).
+  `data/hidden/` (B-05, #67). It refuses to replace hidden records unless it is run with
+  `--force` (#73).
 - `devteam preflight` runs every reference solution against both hidden suites in the sandbox
   and lists the eligible and the excluded tasks with reason codes (B-08, #84). On the real data:
   378 pool tasks, 373 eligible, 5 excluded.
 - `devteam data freeze` draws the held-out, dev and extension lists once and writes them, task
-  IDs only, to `splits/` (B-09, #85).
+  IDs only, to `splits/` (B-09 in part, #85).
 
-### Sandbox and scoring
+### Sandbox and hidden-test harness
 
 - A sandbox image and a Docker runner run generated code in a new container each time: no
   network, a read-only file system, and limits on time, memory, processes and output. The
   report says how the run ended (B-06, #66, #80, #81).
-- The hidden-test harness scores a code revision on both hidden suites in the sandbox; the code
-  cannot spoil the final line of the report (B-07, #80).
+- The hidden-test harness runs a code revision against both hidden suites in the sandbox. The
+  MBPP+ suite passes only if a random line printed after its last test is seen, so code that
+  exits early with code 0 fails (B-07, #80).
 
 ### LLM access
 
 - Typed settings read from `.env`, with a test that keeps `.env.example` in step (B-03, #50).
-- The LLM gateway with retries and a scripted LLM for tests, so no test calls a paid provider
-  (B-12, #53).
-- A Claude adapter; only `devteam.llm` may import a provider SDK (B-13, #56).
+- The LLM gateway with retries and a scripted LLM for tests, so no test outside those marked
+  `live` calls a paid provider. An import contract lets only `devteam.llm` import a provider
+  SDK (B-12, #53).
+- A Claude adapter behind the gateway (B-13, #56).
 - A budget ledger that stops a run at its token cap (B-14, #62).
 - A call log of every model call; a step that is repeated reuses its logged response instead of
   calling the model again (B-15, #58).
@@ -47,27 +51,38 @@ and a first dashboard page. The one-shot baseline on five dev tasks completes th
   every step as an event and checks that run-time code never reads scores (B-10, #52, #57, #61,
   #69).
 - An append-only event log and an artifact store in SQLite (B-11, #51).
-- `devteam run --task ID` runs the `single-oneshot` variant on one public task.
+- A read model, `list_runs` and `get_run`, that shows each run from its events, its artifacts
+  and the call log (#79, closes issue #55).
+- `devteam run --task ID` runs `single-oneshot` on one dev task once the templates exist (B-16
+  in part, #77; dev tasks only, #86).
+- Groundwork for the sweep runner: the engine can run a task inside a sweep and start a voided
+  run again under a new start number, and `devteam.llm.pricing` holds the one price table
+  (B-18 in part, #75, #91).
 
 ### Dashboard
 
 - `devteam serve` starts the dashboard on http://127.0.0.1:8000. The home page lists runs and has
   a form that submits a task, checked by `TaskSpec`; the run page shows the code revision, its
-  provenance (model, prompt version, tokens) and the result of loading it in the sandbox (B-20,
-  #82).
+  provenance (model, prompt version, tokens) and the result of loading it in the sandbox. Both
+  pages get their data from the read model of #79 (B-20, #82).
 
 ### Repository and process
 
 - CI runs lint, format, the import contracts and the tests, including the Docker tests, on every
-  push and pull request (B-01, #47).
+  push and pull request (B-01 in part, #47).
 - MIT license, issues, labels, milestones and a CODEOWNERS file that asks for a second reviewer
   on the guarded paths (B-02, #49, #64).
 
 ### Still open before the tag
 
+- B-01: the check of the hashes of `splits/` in CI. The test is there and has nothing to compare
+  until the lists are committed.
+- B-09: the commit of the lists and their hashes in `splits/`, and its record in `PROGRESS.md`.
 - B-16: prompt templates for the `single-oneshot` variant.
 - B-17: the scorer command and the scores database (`devteam score`).
-- B-18: the sweep runner with its cost guard (`devteam eval`), and the one command of the demo.
+- B-18: the sweep runner with its cost guard (`devteam eval`).
 - B-19: the one-shot pilot on the dev set.
-- B-21: the demo command in the README, tag `v0.1`, the GitHub release and the release entry in
-  `PROGRESS.md`.
+- B-21: the demo command in the README, which needs B-16 to B-18; tag `v0.1`, the GitHub release
+  and the release entry in `PROGRESS.md`.
+- The version is raised for the tag. It is still `0.0.0` in `pyproject.toml`, in
+  `src/devteam/__init__.py` and in `uv.lock`, which `uv lock` brings up to date.
