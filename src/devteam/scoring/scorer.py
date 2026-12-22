@@ -13,16 +13,15 @@ What is refused, before a pass starts:
 - A sweep that is not closed. Closing (`devteam eval`, B-18) writes `closed.json`: the
   SHA-256 of the manifest, the head of the event log and the run that counts for each entry
   of the manifest (`evaluation.manifest`). The manifest must still have that hash, the event
-  log must still hold that head (`EventLog.verify`), and no event of the sweep may come
-  after it. Each counted run must be a run of this sweep for its own entry, named once, end
-  with a final event before the head, and be the run of its entry with the highest start
-  number (a voided run starts again with the next one, #91; a run without one is start 1).
-  So all generation of a sweep is over before its scoring starts (protocol, section 9). A
-  sweep that is closed while the command is reading the event log is refused too: score
-  again.
-- A run-time database that cannot be read, an event log that fails `EventLog.verify`
-  (checked before the first event is read and again after the last) or that lost its end
-  in between, and an event that does not fit its type or whose payload cannot be read.
+  log must still hold that head, and no event of the sweep may come after it. Each counted
+  run must be a run of this sweep for its own entry, named once, end with a final event
+  before the head, and be the run of its entry with the highest start number (a voided run
+  starts again with the next one, #91; a run without one is start 1). So all generation of
+  a sweep is over before its scoring starts (protocol, section 9). A sweep that is closed
+  while the command is reading the event log is refused too: score again.
+- A run-time database that cannot be read, an event log that fails its hash check, and an
+  event that does not fit its type or whose payload cannot be read. The log is read once
+  and checked on the rows that were read (`EventLog.read_verified`).
 - A run that has not finished, a product run (it has no hidden tests), a run of a sweep
   that is not closed, and a run that names a sweep but is for no entry of its manifest. A
   run outside a sweep must be about a dev task.
@@ -229,18 +228,17 @@ def _what_to_score(settings: Settings, sweep: str | None, run: str | None) -> Ta
     scope: Scope
     other_runs = 0
     with closing(_read_only(database)) as conn:
-        log = EventLog(conn)
-        head, events = _checked_events(log)
+        head, events = _checked_events(EventLog(conn))
         if sweep is not None:
             scope, target = "sweep", sweep
-            closed = _check_closed(settings, log, events, manifest_file)
+            closed = _check_closed(settings, events, manifest_file)
             run_ids, other_runs = _manifest_runs(events, manifest_file[0])
         else:
             scope, target = "run", str(run)
             start = _finished_benchmark_run(events, target)
             if start.sweep_id is not None:
                 manifest_file = read_manifest(settings.state_dir, start.sweep_id)
-                closed = _check_closed(settings, log, events, manifest_file)
+                closed = _check_closed(settings, events, manifest_file)
                 if target not in _manifest_runs(events, manifest_file[0])[0]:
                     raise ScoringRefusedError(
                         f"run {target} names sweep {start.sweep_id}, but it is for no entry "
@@ -284,7 +282,6 @@ def _read_only(database: Path) -> sqlite3.Connection:
 
 def _check_closed(
     settings: Settings,
-    log: EventLog,
     events: Sequence[Event],
     manifest_file: tuple[SweepManifest, str],
 ) -> tuple[tuple[int, str], str, str]:
@@ -292,10 +289,8 @@ def _check_closed(
 
     `manifest_file` is the manifest as `read_manifest` returned it. Each of the two files is
     read once, and every check and both recorded hashes are about those bytes. `events` are
-    the events up to the checked head (`_checked_events`). The recorded head is verified
-    against the log first: a head that the log does not hold is a closing record that the
-    log does not bear out. Only then is it compared with `events`: a head that the log
-    holds, but beyond them, means the sweep was closed in the meantime.
+    the checked events of the log (`_checked_events`): the recorded head is looked up in
+    them, not in the database again, so every check here is about the one reading.
     """
     manifest, manifest_hash = manifest_file
     sweep_id = manifest.sweep_id
@@ -313,16 +308,12 @@ def _check_closed(
             f"the closing record of sweep {sweep_id} does not fit its manifest"
         )
     head = (closure.head_seq, closure.head_hash)
-    check = log.verify(head)
-    if not check.ok:
+    # The checked events are numbered 1, 2, 3, ...: event `seq` is at index `seq - 1`.
+    if head[0] > len(events) or events[head[0] - 1].hash != head[1]:
         raise ScoringRefusedError(
             f"the event log does not hold the head recorded when sweep {sweep_id} was closed: "
-            f"event {check.bad_seq}: {check.problem}"
-        )
-    if head[0] > (events[-1].seq if events else 0):  # `events` end at the checked head
-        raise ScoringRefusedError(
-            f"sweep {sweep_id} was closed after this command checked the event log: the "
-            "events up to its recorded head were not all read. Score again"
+            "its end was removed or rewritten. If the sweep was closed while this command "
+            "was reading the log, score again"
         )
     later = [event.seq for event in events if event.project_id == sweep_id and event.seq > head[0]]
     if later:
@@ -419,21 +410,14 @@ def _entry_text(entry: tuple[int, str, int]) -> str:
 
 
 def _checked_events(log: EventLog) -> tuple[tuple[int, str], list[Event]]:
-    """Return the head of the event log and its events; the hash check comes first.
+    """Return the head of the event log and its events, read once and checked as read.
 
-    Reading parses every payload, so the check is before it: a changed event is refused by
-    its number, not by an error while reading. The check and the reading are separate
-    reads of the database, so two things are done about what happens in between. Another
-    run may append events: those are left out, only events up to the checked head are
-    returned, and they must end with that head. An edit outside the app may change an
-    earlier event: the chain is checked once more after the reading. That second check
-    sees the database as it is then, so an edit that is undone before it stays unseen;
-    ruling that out would need the check and the reading to see one state of the database
-    (one read transaction, or one read of the rows).
+    The chain is checked on the same rows the events are built from
+    (`EventLog.read_verified`), so nothing is scored that the check did not cover, whatever
+    happens to the database afterwards. A changed event is refused by its number.
     """
-    head = _verified_head(log)
     try:
-        events = log.read_all()
+        check, events = log.read_verified()
     # A payload that is not JSON as the engine writes it: no JSON, a number too long for
     # `int`, or nested too deep. Nothing of it is quoted.
     except (ValueError, RecursionError):
@@ -441,30 +425,11 @@ def _checked_events(log: EventLog) -> tuple[tuple[int, str], list[Event]]:
             "an event of the event log has a payload that cannot be read: the engine did "
             "not write it this way"
         ) from None
-    checked = [event for event in events if event.seq <= head[0]]
-    if head[0] and (not checked or (checked[-1].seq, checked[-1].hash) != head):
-        raise ScoringRefusedError(
-            "the event log changed between its hash check and its reading: it no longer "
-            "ends at the checked head. Score again"
-        )
-    _check_chain(log, head)
-    return head, checked
-
-
-def _verified_head(log: EventLog) -> tuple[int, str]:
-    """Return the head of the event log; refuse a log that fails its hash check."""
-    head = log.head()
-    _check_chain(log, head)
-    return head
-
-
-def _check_chain(log: EventLog, head: tuple[int, str]) -> None:
-    """Refuse an event log that fails its hash check or no longer holds `head`."""
-    check = log.verify(head)
     if not check.ok:
         raise ScoringRefusedError(
             f"the event log fails its hash check at event {check.bad_seq}: {check.problem}"
         )
+    return (check.events_checked, check.head_hash), events
 
 
 def _read(event: Event) -> RunEvent:
