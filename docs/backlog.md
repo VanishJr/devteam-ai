@@ -435,7 +435,7 @@ held-out.
 
 ### B-21 · Release v0.1 · P0
 
-**Owner:** Wai Yan · **Issue:** #21 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Wai Yan · **Issue:** #21 · **PR:** #92 · **Closed:** – · **Done by:** Wai Yan (change log, README)
 
 **Why:** a tagged, reproducible milestone is required.
 
