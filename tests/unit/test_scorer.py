@@ -333,6 +333,17 @@ def make_sweep(
     return sweep_id
 
 
+def run_entry(world: World, engine: Engine, task_id: int, **arguments) -> str:
+    """Run one entry of the manifest of `SWEEP_ID` as the sweep runner does: repetition 1.
+
+    `arguments` go to `Engine.run_in_sweep`, for example `start=2` or another repetition.
+    Returns the run id.
+    """
+    task = PublicTask.model_validate_json((world.public / f"{task_id}.json").read_text("utf-8"))
+    arguments = {"sweep_id": SWEEP_ID, "variant": "single-oneshot", "repetition": 1} | arguments
+    return engine.run_in_sweep(task, **arguments)
+
+
 def hand_written_run(sweep_id: str, task_id: int, codes: list[str], numbers: list[int]) -> str:
     """Write a finished run of a sweep event by event, with one revision per code.
 
@@ -924,7 +935,7 @@ def test_a_counted_run_without_a_final_event_is_refused(world: World, capsys) ->
 
 def test_the_counted_run_must_have_the_highest_start_number() -> None:
     # A voided run starts again with the next start number (#91): the run that counts is the
-    # final run of the highest start. Checked on the rule itself until #91 is merged.
+    # final run of the highest start. The rule itself; the next two tests go through the engine.
     entry = (11, "single-oneshot", 1)
     runs = {
         "first": scorer.SweepRun(key=entry, start=1, final=True),
@@ -947,6 +958,49 @@ def test_the_counted_run_must_have_the_highest_start_number() -> None:
     scorer._check_counted_runs(
         closure.model_copy(update={"runs": [counted.model_copy(update={"run_id": "again"})]}), runs
     )
+
+
+def test_a_run_started_again_counts_instead_of_the_voided_run(world: World, capsys) -> None:
+    # The engine stores the start number in `task_submitted` from the second start on (#91).
+    manifest = manifest_of(SWEEP_ID, [11], 1)
+    write_sweep_file(world, MANIFEST_FILE, manifest)
+    engine = make_engine()
+    voided = run_entry(world, engine, 11)
+    again = run_entry(world, engine, 11, start=2)
+    counted = CountedRun(task_id=11, variant="single-oneshot", repetition=1, run_id=voided)
+    close_sweep(world, manifest, [counted])
+
+    refused = score(sweep=SWEEP_ID)
+
+    assert refused == 1
+    assert "it is start 1 and the entry has a start 2" in capsys.readouterr().err
+    close_sweep(world, manifest, [counted.model_copy(update={"run_id": again})])
+    assert score(sweep=SWEEP_ID) == 0
+    with closing(scores_db()) as conn:
+        scored = {row.revision.run_id for row in read_pass(conn, 1)}
+    assert scored == {voided, again}  # the voided run stays in the sweep and is scored too
+
+
+def test_a_final_run_does_not_count_when_a_later_start_is_interrupted(world: World, capsys) -> None:
+    # The highest start number of an entry is taken over all its runs, final or not: a start
+    # 2 that never finished leaves the entry without a run that counts.
+    manifest = manifest_of(SWEEP_ID, [11], 1)
+    write_sweep_file(world, MANIFEST_FILE, manifest)
+    engine = make_engine(LoadingSandbox(fail_calls=[2]))
+    first = run_entry(world, engine, 11)
+    with pytest.raises(RunInterruptedError):
+        run_entry(world, engine, 11, start=2)
+    close_sweep(
+        world,
+        manifest,
+        [CountedRun(task_id=11, variant="single-oneshot", repetition=1, run_id=first)],
+    )
+
+    exit_code = score(sweep=SWEEP_ID)
+
+    assert exit_code == 1
+    assert "it is start 1 and the entry has a start 2" in capsys.readouterr().err
+    assert not scores_path(Settings()).exists()
 
 
 def test_a_closing_record_of_another_sweep_is_refused(world: World, capsys) -> None:
