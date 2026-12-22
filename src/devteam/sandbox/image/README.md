@@ -23,6 +23,17 @@ BuildKit, Docker's default builder since version 23; the old builder rejects it.
 When the Dockerfile or the runner changes, raise the tag number here and in `DEFAULT_IMAGE` in
 `docker_runner.py`.
 
+A sandbox reads the tag at its first execution or `image_ref()` call (and again at each later
+call until Docker names an image ID), and starts every container from that image ID. Each report
+names the image as tag and ID (`devteam-sandbox:3@sha256:...`). An image built under the same
+tag with another ID is used by the next new sandbox: the next command, or the dashboard after a
+restart. A sandbox in use never runs it. It keeps its own image as long as Docker keeps it; with
+the containerd image store, Docker removes the old image at the new build if no other tag names
+it, and the sandbox then stops with an error. A build gets another ID when a file changed, and
+also when the build cache was cleared. So do not build the sandbox image while a sweep, a
+preflight, a scoring pass or the dashboard runs. The docker tests build their own tag and leave
+`devteam-sandbox:3` alone.
+
 ## What every container gets
 
 One new container per execution, removed afterwards. The values come from `SandboxLimits`.
