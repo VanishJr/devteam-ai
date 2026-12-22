@@ -171,13 +171,7 @@ class EventLog:
         recorded_seen = recorded_head is None or tuple(recorded_head) == (0, GENESIS_HASH)
         try:
             for row in self._conn.execute("SELECT * FROM events ORDER BY seq"):
-                problem = None
-                if row["seq"] != checked + 1:
-                    problem = f"expected seq {checked + 1}: an event is missing or was inserted"
-                elif row["prev_hash"] != head_hash:
-                    problem = "prev_hash is not the hash of the previous event"
-                elif event_hash(row) != row["hash"]:
-                    problem = "the content of the event does not match its hash"
+                problem = _chain_problem(row, checked, head_hash)
                 if problem:
                     return ChainCheck(False, checked, head_hash, row["seq"], problem)
                 checked, head_hash = row["seq"], row["hash"]
@@ -190,6 +184,46 @@ class EventLog:
             problem = "the recorded head is not in the log: its end was removed or rewritten"
             return ChainCheck(False, checked, head_hash, recorded_head[0], problem)
         return ChainCheck(True, checked, head_hash)
+
+    def read_verified(self) -> tuple[ChainCheck, list[Event]]:
+        """Read every event once; return the check of the chain and the events it covers.
+
+        `verify` and `read_all` are two reads of the table, and the table can change in
+        between. Here the check and the events come from the same rows of one read, so the
+        events that are returned are exactly the ones that were checked. The check reports
+        what `verify` reports. If it fails, no event is returned.
+
+        The message for a row that SQLite cannot read does not repeat SQLite's text, which
+        may quote the row. Raises ValueError or RecursionError for a payload that passes
+        the check but is not JSON that Python can read: the application never writes one.
+        """
+        checked, head_hash = 0, GENESIS_HASH
+        rows = []
+        try:
+            for row in self._conn.execute("SELECT * FROM events ORDER BY seq"):
+                problem = _chain_problem(row, checked, head_hash)
+                if problem:
+                    return ChainCheck(False, checked, head_hash, row["seq"], problem), []
+                checked, head_hash = row["seq"], row["hash"]
+                rows.append(row)
+        except sqlite3.Error:  # for example text that is not valid UTF-8
+            problem = f"the event after seq {checked} cannot be read by SQLite"
+            return ChainCheck(False, checked, head_hash, checked + 1, problem), []
+        return ChainCheck(True, checked, head_hash), [_to_event(row) for row in rows]
+
+
+def _chain_problem(row: Mapping[str, Any], checked: int, head_hash: str) -> str | None:
+    """Say what is wrong with the next row of the chain, or return None if it fits.
+
+    `checked` is the `seq` of the row before it and `head_hash` that row's hash.
+    """
+    if row["seq"] != checked + 1:
+        return f"expected seq {checked + 1}: an event is missing or was inserted"
+    if row["prev_hash"] != head_hash:
+        return "prev_hash is not the hash of the previous event"
+    if event_hash(row) != row["hash"]:
+        return "the content of the event does not match its hash"
+    return None
 
 
 def _check_types(columns: Mapping[str, Any]) -> None:
