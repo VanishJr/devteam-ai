@@ -238,8 +238,11 @@ All of these except cost and stop reasons are computed on the scoring side.
 - **Infrastructure failures** are a provider outage that outlasts the gateway's retries, a Docker
   daemon failure and a host crash. Such a run is voided and started again once, with the next
   start number: the new run reuses no response of the voided run and its budget begins at zero.
-  Voided runs stay in the log and are counted per variant. Everything else is a result: malformed
-  output, a timeout of generated code, an exhausted budget, a refusal.
+  An entry of the manifest gets a new start number only once. If an infrastructure failure hits
+  the new run too, that run is not voided: it keeps its start number and is resumed after every
+  such failure, with no extra budget (section 4), until it reaches a final event. Voided runs
+  stay in the log and are counted per variant. Everything else is a result: malformed output, a
+  timeout of generated code, an exhausted budget, a refusal.
 - **Which run counts.** For an entry of the manifest (task, variant, repetition), the highest
   start number is taken over all runs of the entry, with or without a final event, and only a
   run with that start number and a final event counts: once an entry is started again with the
