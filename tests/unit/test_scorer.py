@@ -588,6 +588,35 @@ def test_a_sweep_with_events_after_closing_is_refused(world: World, capsys) -> N
     assert "has events after it was closed" in capsys.readouterr().err
 
 
+def test_a_later_event_of_a_run_of_the_sweep_under_another_project_is_refused(
+    world: World, capsys
+) -> None:
+    # A second revision is appended to a counted run after the sweep was closed, under a
+    # project that is not the sweep. The engine cannot write this, but the hash chain
+    # accepts it, and it would be scored although the recorded head does not cover it.
+    sweep_id = make_sweep(world)
+    counted = load_closure(world.state, sweep_id).runs[0]
+    with closing(connect(database_path(Settings()))) as conn:
+        log, store = EventLog(conn), ArtifactStore(conn)
+        code_hash = store.put("def f():\n    return 'CORRECT'\n", llm_call_id="call-late")
+        log.append(
+            RevisionCreated.event_type,
+            {"revision": 2, "code_hash": code_hash, "llm_call_id": "call-late", "tokens_used": 1},
+            project_id="benchmark",
+            task_id=str(counted.task_id),
+            attempt_id="a-late",
+            run_id=counted.run_id,
+        )
+    sandbox = JudgingSandbox()
+
+    exit_code = score(sandbox, sweep=sweep_id)
+
+    assert exit_code == 1
+    assert f"sweep {sweep_id} has events after it was closed" in capsys.readouterr().err
+    assert sandbox.calls == []
+    assert not scores_path(Settings()).exists()
+
+
 def test_a_sweep_whose_recorded_head_is_not_in_the_log_is_refused(world: World, capsys) -> None:
     sweep_id = make_sweep(world)
     path = sweep_folder(world.state, sweep_id) / CLOSED_FILE
