@@ -21,6 +21,7 @@ from devteam.sandbox.docker_runner import (
     IMAGE_DIR,
     DockerSandbox,
     SandboxUnavailable,
+    build_command,
 )
 
 pytestmark = pytest.mark.docker
@@ -421,6 +422,124 @@ def test_output_beyond_1_mb_is_cut_and_flagged(sandbox) -> None:
     assert (flood.outcome, flood.truncated) == ("error", True)
     assert len(small.stdout) + len(flood.stdout) == 1024 * 1024
     assert after.outcome == "not_run"
+
+
+# --- Building the image again from the same files keeps its image ID ---
+
+
+def docker_cli(*arguments: str) -> None:
+    result = subprocess.run(  # noqa: S603
+        ["docker", *arguments],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
+
+
+def image_id(tag: str) -> str:
+    result = subprocess.run(  # noqa: S603
+        ["docker", "image", "inspect", "--format", "{{.Id}}", tag],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def remove_tag(tag: str) -> subprocess.CompletedProcess[str]:
+    """Remove `tag`; an image that has no other tag is removed with it.
+
+    Called in `finally`, so it raises nothing: an error there would hide the test's own. Each
+    test checks the result itself: after its own assertions, or before the step that needs
+    the image gone.
+    """
+    return subprocess.run(  # noqa: S603
+        ["docker", "image", "rm", tag],  # noqa: S607
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
+    )
+
+
+def test_building_the_image_again_from_the_same_files_keeps_its_id(sandbox) -> None:
+    # Otherwise every build of the tag would remove the image that a running sandbox uses
+    # (containerd image store). The build command is the documented one, on a test-only tag.
+    tag = f"devteam-sandbox:same-{uuid.uuid4().hex[:12]}"
+    command = [*build_command(tag).split()[:-1], str(IMAGE_DIR)]
+    try:
+        docker_cli(*command[1:])
+        first = image_id(tag)
+        docker_cli(*command[1:])
+        second = image_id(tag)
+    finally:
+        removal = remove_tag(tag)
+
+    assert first == second == image_id(sandbox.image)
+    assert removal.returncode == 0, removal.stderr
+
+
+# --- Every container of one sandbox starts from the image that its report names ---
+
+
+SHOW_MARK = [case("mark", "import os\nprint(os.environ.get('DEVTEAM_IMAGE_MARK'))")]
+
+
+def build_marked_image(tmp_path, tag: str, mark: str) -> None:
+    """Build the sandbox image plus `ENV DEVTEAM_IMAGE_MARK=<mark>` under `tag`.
+
+    A new mark per test gives a new image ID, which no other test or run shares.
+    """
+    marked = tmp_path / "image"
+    shutil.copytree(IMAGE_DIR, marked)
+    with (marked / "Dockerfile").open("a") as dockerfile:
+        dockerfile.write(f"\nENV DEVTEAM_IMAGE_MARK={mark}\n")
+    docker_cli("build", "--provenance=false", "--tag", tag, str(marked))
+
+
+def test_a_tag_moved_to_another_image_does_not_change_what_a_sandbox_runs(
+    sandbox, tmp_path
+) -> None:
+    # This test's own tag: moving DEFAULT_IMAGE would disturb other tests and other runs.
+    mark = uuid.uuid4().hex[:12]
+    tag = f"devteam-sandbox:moved-{mark}"
+    # The first image keeps the tag of the module's sandbox, so Docker keeps it after the
+    # move. An image that Docker removes is the next test.
+    docker_cli("tag", sandbox.image, tag)
+    try:
+        pinned = TrackedDockerSandbox(image=tag)
+        before = pinned.execute("", SHOW_MARK, FAST)
+        build_marked_image(tmp_path, tag, mark)  # the tag now names the marked image
+        fresh = TrackedDockerSandbox(image=tag).execute("", SHOW_MARK, FAST)
+        after = pinned.execute("", SHOW_MARK, FAST)
+    finally:
+        removal = remove_tag(tag)
+
+    # A new sandbox reads the tag again and runs the marked image: the tag really moved.
+    assert fresh.results[0].stdout.strip() == mark
+    assert fresh.image != before.image
+    # The first sandbox still runs the image it started with, and its report says so.
+    assert before.results[0].stdout.strip() == after.results[0].stdout.strip() == "None"
+    assert after.image == before.image
+    assert removal.returncode == 0, removal.stderr
+
+
+def test_an_image_removed_while_a_sandbox_uses_it_is_named_in_the_error(sandbox, tmp_path) -> None:
+    mark = uuid.uuid4().hex[:12]
+    tag = f"devteam-sandbox:removed-{mark}"
+    build_marked_image(tmp_path, tag, mark)
+    pinned = TrackedDockerSandbox(image=tag)
+    try:
+        first = pinned.execute("", SHOW_MARK, FAST)
+    finally:
+        removal = remove_tag(tag)  # its only tag: the image is removed too
+
+    assert first.results[0].stdout.strip() == mark
+    assert removal.returncode == 0, removal.stderr  # the rest of the test needs the image gone
+    with pytest.raises(SandboxUnavailable, match="was removed from Docker") as raised:
+        pinned.execute("", SHOW_MARK, FAST)
+    assert first.image in str(raised.value)
 
 
 # --- Setup problems are reported as such, not as results of the code ---
