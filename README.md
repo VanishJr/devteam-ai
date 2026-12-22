@@ -3,9 +3,10 @@
 Three LLM agents, a planner, a coder and a tester, will turn a short programming requirement into
 a Python function that has actually been executed and checked, not just agreed upon.
 
-> **Status (2026-11-28): project setup.** The repository contains the proposal, the evaluation
-> protocol, the requirement checklist, the backlog and an empty package skeleton. There is no
-> application logic yet. Weekly progress is recorded in [PROGRESS.md](PROGRESS.md).
+> **Status (2026-12-22): v0.1 in progress.** Benchmark data, the sandbox, hidden-test scoring,
+> the budgeted LLM gateway, the run engine and a first dashboard page work. The one-shot
+> baseline on the dev set (backlog B-16 to B-19) completes v0.1. What each release contains is
+> in [CHANGELOG.md](CHANGELOG.md); weekly progress is in [PROGRESS.md](PROGRESS.md).
 
 ## What it will do
 
@@ -59,8 +60,37 @@ CI runs the same checks on every push and pull request
 ([.github/workflows/ci.yml](.github/workflows/ci.yml)), including the tests marked `docker`. Tests
 marked `live` call a paid provider and never run in CI.
 
-Copy `.env.example` to `.env` and add an API key once the LLM gateway exists. Instructions for
-running the application and the evaluation are added with the first release (v0.1).
+Copy `.env.example` to `.env` and add your API key there. Never commit `.env`.
+
+## Running it
+
+Prepare the benchmark data once, in this order (details under
+[Data and licenses](#data-and-licenses)). The reference check needs the sandbox image above.
+
+```bash
+uv run devteam data fetch     # download MBPP and MBPP+ into data/raw/
+uv run devteam data split     # public records to data/public/, hidden ones to data/hidden/
+uv run devteam preflight      # check every reference solution in the sandbox
+uv run devteam data freeze    # draw the held-out, dev and extension lists into splits/
+```
+
+Start the dashboard and open http://127.0.0.1:8000. It lists the runs; its form starts a
+`single-oneshot` run on a task you type in, and each run has a page with the code, where it came
+from and whether it loaded in the sandbox.
+
+```bash
+uv run devteam serve
+```
+
+Run the one-shot agent on one dev task from the command line (a task ID from `splits/dev.txt`):
+
+```bash
+uv run devteam run --task <ID>
+```
+
+Both start runs only with an API key in `.env` and the prompt templates of B-16; without them,
+the dashboard still opens and says why no run can start. The one command that runs the one-shot
+baseline on five dev tasks and prints the scores is added here with B-18 and B-19.
 
 ## Documentation
 
