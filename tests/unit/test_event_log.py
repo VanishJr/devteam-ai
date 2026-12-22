@@ -253,6 +253,59 @@ def test_verify_reports_a_row_sqlite_cannot_read(db_path, log, three_events):
     assert "cannot be read" in check.problem
 
 
+# --- The chain is checked on the same rows that the events are read from ----------------
+
+
+def test_read_verified_returns_the_events_with_the_check_of_the_chain(log, three_events):
+    check, events = log.read_verified()
+
+    assert check == log.verify()
+    assert events == log.read_all() == three_events
+
+
+def test_read_verified_of_an_empty_log_passes_with_no_event(log):
+    check, events = log.read_verified()
+
+    assert check == log.verify()
+    assert check.ok
+    assert events == []
+
+
+def test_read_verified_returns_no_event_when_the_chain_is_broken(db_path, log, three_events):
+    _edit_outside_the_application(db_path, "UPDATE events SET payload = '{}' WHERE seq = 2")
+
+    check, events = log.read_verified()
+
+    assert check == log.verify()
+    assert (check.ok, check.bad_seq, check.events_checked) == (False, 2, 1)
+    assert events == []
+
+
+def test_read_verified_reads_the_table_once(conn, three_events):
+    # One statement sees one state of the database, so a check and a reading that share it
+    # cannot disagree about the rows.
+    statements = []
+    conn.set_trace_callback(statements.append)
+
+    EventLog(conn).read_verified()
+
+    conn.set_trace_callback(None)
+    assert statements == ["SELECT * FROM events ORDER BY seq"]
+
+
+def test_read_verified_does_not_quote_a_row_sqlite_cannot_read(db_path, log, three_events):
+    _edit_outside_the_application(
+        db_path,
+        "UPDATE events SET run_id = CAST(x'736563726574ff' AS TEXT) WHERE seq = 2",  # secret
+    )
+
+    check, events = log.read_verified()
+
+    assert (check.ok, check.bad_seq, events) == (False, 2, [])
+    assert check.problem == "the event after seq 1 cannot be read by SQLite"
+    assert "secret" in log.verify().problem  # `verify` repeats SQLite's text
+
+
 def test_verify_detects_a_deleted_event(db_path, log, three_events):
     _edit_outside_the_application(db_path, "DELETE FROM events WHERE seq = 2")
 
