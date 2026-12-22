@@ -8,6 +8,7 @@ up, and every hidden test line, test message and output carries a text that must
 reach the scores database or the output.
 """
 
+import dataclasses
 import hashlib
 import math
 import os
@@ -1036,6 +1037,60 @@ def test_a_pass_records_the_hashes_of_the_files_that_closed_the_sweep(world: Wor
 
 
 # --- Review of #90: comparing passes ---
+
+
+def test_a_pass_records_every_limit_that_the_sandbox_was_given(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sweep_id = make_sweep(world)
+    monkeypatch.setenv("DEVTEAM_SANDBOX_MEMORY_MB", "32")
+    monkeypatch.setenv("DEVTEAM_SANDBOX_PIDS", "4")
+    sandbox = JudgingSandbox()
+
+    score(sandbox, sweep=sweep_id)
+
+    with closing(scores_db()) as conn:
+        conditions = read_conditions(conn, 1)
+    (limits,) = {limits for _, _, limits in sandbox.calls}
+    # Every field of `SandboxLimits`: a new limit must get a column before this passes.
+    assert dataclasses.asdict(limits) == {
+        "timeout_s": conditions.scoring_timeout_s,
+        "memory_mb": conditions.sandbox_memory_mb,
+        "cpus": conditions.sandbox_cpus,
+        "pids": conditions.sandbox_pids,
+        "scratch_mb": conditions.sandbox_scratch_mb,
+        "output_mb": conditions.sandbox_output_mb,
+    }
+    assert (limits.timeout_s, limits.memory_mb, limits.pids) == (60, 32, 4)
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "difference"),
+    [
+        ("SCORING_TIMEOUT_S", "7", "scoring_timeout_s: 60.0 -> 7.0"),
+        ("SANDBOX_MEMORY_MB", "32", "sandbox_memory_mb: 256 -> 32"),
+        ("SANDBOX_CPUS", "0.5", "sandbox_cpus: 1.0 -> 0.5"),
+        ("SANDBOX_PIDS", "4", "sandbox_pids: 64 -> 4"),
+        ("SANDBOX_SCRATCH_MB", "8", "sandbox_scratch_mb: 16 -> 8"),
+        ("SANDBOX_OUTPUT_MB", "2", "sandbox_output_mb: 1 -> 2"),
+    ],
+)
+def test_a_pass_under_another_sandbox_limit_is_reported_as_different(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys, setting: str, value: str, difference: str
+) -> None:
+    # The limits are frozen at the tag (protocol, section 10): two passes of a sweep under
+    # different limits are not the same measurement twice.
+    sweep_id = make_sweep(world)
+    score(sweep=sweep_id)
+    monkeypatch.setenv(f"DEVTEAM_{setting}", value)
+    capsys.readouterr()
+
+    exit_code = score(sweep=sweep_id)
+
+    out = capsys.readouterr().out
+    assert exit_code == scorer.EXIT_DIFFERS
+    assert "1 difference(s) from pass 1:" in out
+    assert f"pass condition {difference}" in out
 
 
 def test_passes_under_other_conditions_are_reported_as_different(

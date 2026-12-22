@@ -25,8 +25,8 @@ What is refused, before anything is written:
 - A second `devteam score` while one is running (`scores.lock` in the state folder).
 
 Each command is a new pass of the scores database, which records what was scored: the
-head, the image, the time limit, and the hashes of the sweep's two files. A pass counts
-only when it is complete. Docker failing, the sandbox image changing (checked on every
+head, the image, every limit of the sandbox, and the hashes of the sweep's two files. A
+pass counts only when it is complete. Docker failing, the sandbox image changing (checked on every
 report, and by asking Docker for the image of the tag again after the last execution), or
 Ctrl-C stops it with nothing counted, and the next command starts a new pass. A complete
 pass is compared with the previous complete pass of the same sweep or run: conditions
@@ -40,6 +40,7 @@ scoring process loads no engine, agent or provider SDK.
 Requirements (docs/requirements.md): F8, N4, N7, E1.
 """
 
+import dataclasses
 import os
 import sqlite3
 import sys
@@ -60,7 +61,7 @@ from devteam.evaluation.manifest import (
     manifest_sha256,
 )
 from devteam.orchestrator.state_machine import Mode, is_final
-from devteam.sandbox.base import Sandbox
+from devteam.sandbox.base import Sandbox, SandboxLimits
 from devteam.sandbox.docker_runner import DockerSandbox, SandboxUnavailable
 from devteam.scoring.harness import run_suites, scoring_limits
 from devteam.scoring.hidden_store import HiddenDataError, HiddenRecord, load_hidden_record
@@ -73,6 +74,7 @@ from devteam.scoring.scores import (
     compare_passes,
     finish_pass,
     finished_passes,
+    limit_conditions,
     open_scores,
     scores_path,
     start_pass,
@@ -103,10 +105,14 @@ class ScoringStoppedError(Exception):
 
 @dataclass(frozen=True)
 class Target:
-    """What one pass scores: its conditions, and every revision with its code."""
+    """What one pass scores: its conditions, and every revision with its code.
+
+    `limits` are the limits of every execution of the pass, the ones in `conditions`.
+    """
 
     conditions: PassConditions
     revisions: list[tuple[RevisionKey, str]]
+    limits: SandboxLimits
 
 
 @dataclass(frozen=True)
@@ -147,7 +153,8 @@ def score_command(
         if image_check is None:
             raise ScoringRefusedError("a sandbox other than Docker needs an image check")
         image = image_check()  # Docker running and the image built, or refused here
-        target = Target(found.conditions.model_copy(update={"image": image}), found.revisions)
+        conditions = found.conditions.model_copy(update={"image": image})
+        target = dataclasses.replace(found, conditions=conditions)
     except (ScoringRefusedError, SweepFileError, HiddenDataError, SandboxUnavailable) as error:
         return _refuse(str(error))
     try:
@@ -200,17 +207,18 @@ def _what_to_score(settings: Settings, sweep: str | None, run: str | None) -> Ta
             run_ids = [target]
         revisions = _with_code(ArtifactStore(conn), _revisions(events, run_ids))
     head, manifest_hash, closure_hash = closed
+    limits = scoring_limits(settings)
     conditions = PassConditions(
         scope=scope,
         target_id=target,
         head_seq=head[0],
         head_hash=head[1],
         image=NO_IMAGE_YET,
-        scoring_timeout_s=scoring_limits(settings).timeout_s,
         manifest_sha256=manifest_hash,
         closure_sha256=closure_hash,
+        **limit_conditions(limits),
     )
-    return Target(conditions, revisions)
+    return Target(conditions, revisions, limits)
 
 
 def _read_only(database: Path) -> sqlite3.Connection:
@@ -456,7 +464,6 @@ def _score(
 ) -> int:
     """Score every revision in a new pass, finish it and compare it with the previous one."""
     conditions = target.conditions
-    limits = scoring_limits(settings)
     path = scores_path(settings)
     with closing(open_scores(path)) as scores:
         earlier = finished_passes(scores, conditions.scope, conditions.target_id)
@@ -466,7 +473,7 @@ def _score(
         solved = 0
         for number, (revision, code) in enumerate(target.revisions, start=1):
             try:
-                result = run_suites(code, records[revision.task_id], sandbox, limits)
+                result = run_suites(code, records[revision.task_id], sandbox, target.limits)
             except SandboxUnavailable as error:
                 raise ScoringStoppedError(f"Docker failed: {error}") from None
             if result.image != conditions.image:
