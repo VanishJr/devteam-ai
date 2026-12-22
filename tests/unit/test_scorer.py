@@ -63,6 +63,9 @@ from devteam.scoring import hidden_store, scorer
 from devteam.scoring import scores as scores_database
 from devteam.scoring.hidden_store import HiddenRecord
 from devteam.scoring.scores import (
+    RevisionKey,
+    ScoresDatabaseError,
+    SuiteScore,
     compare,
     finished_passes,
     open_scores,
@@ -71,7 +74,7 @@ from devteam.scoring.scores import (
     scores_path,
 )
 from devteam.storage.artifacts import ArtifactStore
-from devteam.storage.db import connect, migrate
+from devteam.storage.db import connect, migrate, schema_version
 from devteam.storage.event_log import Event, EventLog, event_hash
 
 pytestmark = pytest.mark.usefixtures("run_process")
@@ -1913,6 +1916,200 @@ def test_the_scoring_process_loads_no_engine_agent_or_provider_sdk() -> None:
     )
 
     assert result.stdout.strip() == "[]"
+
+
+# --- Review of #90, second round: checks that no test held ---
+
+
+def close_again(world: World, sweep_id: str, **changes) -> None:
+    """Write the closing record of a sweep again, with `changes` to its fields."""
+    closure = load_closure(world.state, sweep_id)
+    write_sweep_file(world, CLOSED_FILE, closure.model_copy(update=changes), sweep_id)
+
+
+def test_another_closing_record_between_two_passes_is_a_difference(world: World, capsys) -> None:
+    # The closing record says which run counts for each entry. Only its hash in the pass
+    # conditions shows that the record was written again between two passes.
+    sweep_id = make_sweep(world)
+    score(sweep=sweep_id)
+    close_again(world, sweep_id, closed_at="2026-12-21T16:00:00.000000+00:00")
+    capsys.readouterr()
+
+    exit_code = score(sweep=sweep_id)
+
+    out = capsys.readouterr().out
+    assert exit_code == scorer.EXIT_DIFFERS
+    assert "1 difference(s) from pass 1:" in out
+    assert "pass condition closure_sha256:" in out
+
+
+def test_another_manifest_between_two_passes_is_a_difference(world: World, capsys) -> None:
+    sweep_id = make_sweep(world)
+    score(sweep=sweep_id)
+    manifest = load_manifest(world.state, sweep_id).model_copy(update={"seed": 4})
+    path = write_sweep_file(world, MANIFEST_FILE, manifest, sweep_id)
+    close_again(world, sweep_id, manifest_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    capsys.readouterr()
+
+    exit_code = score(sweep=sweep_id)
+
+    out = capsys.readouterr().out
+    assert exit_code == scorer.EXIT_DIFFERS
+    assert "2 difference(s) from pass 1:" in out
+    assert "pass condition manifest_sha256:" in out
+    assert "pass condition closure_sha256:" in out
+
+
+def test_a_sweep_closed_again_at_another_head_is_a_difference(world: World, capsys) -> None:
+    sweep_id = make_sweep(world)
+    score(sweep=sweep_id)
+    task = PublicTask.model_validate_json((world.public / "11.json").read_text("utf-8"))
+    make_engine().run_public_task(task)  # the event log goes on with a run outside the sweep
+    with closing(connect(database_path(Settings()))) as conn:
+        head_seq, head_hash = EventLog(conn).head()
+    close_again(world, sweep_id, head_seq=head_seq, head_hash=head_hash)
+    capsys.readouterr()
+
+    exit_code = score(sweep=sweep_id)
+
+    out = capsys.readouterr().out
+    assert exit_code == scorer.EXIT_DIFFERS
+    assert "3 difference(s) from pass 1:" in out
+    assert f"-> {head_seq}" in out and f"-> {head_hash}" in out
+    assert "pass condition head_seq:" in out and "pass condition head_hash:" in out
+
+
+def test_a_run_outside_a_sweep_is_compared_without_the_head(world: World, capsys) -> None:
+    # Outside a sweep the recorded head is where the event log ended when the pass began.
+    # Any later run moves it on, so it is no condition of the measurement.
+    tasks = [
+        PublicTask.model_validate_json((world.public / f"{task_id}.json").read_text("utf-8"))
+        for task_id in (11, 13)
+    ]
+    run_id = make_engine().run_public_task(tasks[0])
+    score(run=run_id)
+    make_engine().run_public_task(tasks[1])
+    capsys.readouterr()
+
+    exit_code = score(run=run_id)
+
+    with closing(scores_db()) as conn:
+        first, second = (read_conditions(conn, pass_id) for pass_id in (1, 2))
+    assert first.head_seq < second.head_seq
+    assert exit_code == 0
+    assert "Same conditions and results as pass 1." in capsys.readouterr().out
+
+
+def test_no_row_of_a_finished_pass_can_be_replaced_by_its_rowid(world: World) -> None:
+    # `INSERT OR REPLACE` with the rowid of an existing row removes that row, and no DELETE
+    # trigger fires. The new row has a key of its own, in a pass that is still open, so the
+    # check of the row's key and the check for a finished pass both let it through.
+    sweep_id = make_sweep(world)
+    score(sweep=sweep_id)  # pass 1 is complete
+    score(JudgingSandbox(fail_at=3), sweep=sweep_id)  # pass 2 stops and stays open
+
+    with closing(scores_db()) as conn:
+        before = read_pass(conn, 1)
+        (taken,) = conn.execute("SELECT min(rowid) FROM suite_scores WHERE pass_id = 1").fetchone()
+        row = dict(conn.execute("SELECT * FROM suite_scores WHERE pass_id = 2 LIMIT 1").fetchone())
+        row["revision"] = 99
+        marks = ", ".join("?" for _ in row)
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(
+                f"INSERT OR REPLACE INTO suite_scores (rowid, {', '.join(row)}) "
+                f"VALUES (?, {marks})",
+                (taken, *row.values()),
+            )
+        assert read_pass(conn, 1) == before
+
+
+def test_a_scores_database_of_a_newer_version_is_refused(world: World, capsys) -> None:
+    sweep_id = make_sweep(world)
+    newer = scores_database.SCHEMA_VERSION + 1
+    with closing(scores_db()) as conn:
+        conn.execute(f"PRAGMA user_version = {newer:d}")
+    sandbox = JudgingSandbox()
+
+    with pytest.raises(ScoresDatabaseError, match=f"has schema version {newer}"):
+        scores_db()
+    exit_code = score(sandbox, sweep=sweep_id)
+
+    assert exit_code == 1
+    assert f"has schema version {newer}, but this code knows only" in capsys.readouterr().err
+    assert sandbox.calls == []
+
+
+def test_the_tables_are_made_once_when_two_processes_open_a_new_scores_database(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two `devteam score` open a new file at once. Both read version 0, one makes the
+    # tables, and the other must read the version again under the write lock, not make
+    # them a second time. Here the other process was first, and this one read 0 before it.
+    world.state.mkdir(parents=True)
+    path = scores_path(Settings())
+    open_scores(path).close()
+    read_version, read_before = scores_database._version, [0]
+    monkeypatch.setattr(
+        scores_database,
+        "_version",
+        lambda conn: read_before.pop() if read_before else read_version(conn),
+    )
+
+    with closing(open_scores(path)) as conn:
+        assert read_version(conn) == scores_database.SCHEMA_VERSION
+    assert read_before == []
+
+
+@pytest.mark.parametrize("change", [-1, 1])
+def test_a_run_time_database_of_another_schema_version_is_refused(
+    world: World, capsys, change: int
+) -> None:
+    # The scorer never migrates the run-time database: it reads it or refuses it.
+    sweep_id = make_sweep(world)
+    with closing(connect(database_path(Settings()))) as conn:
+        expected = schema_version(conn)
+        conn.execute(f"PRAGMA user_version = {expected + change:d}")
+
+    exit_code = score(sweep=sweep_id)
+
+    assert exit_code == 1
+    assert (
+        f"has schema version {expected + change}, but the scorer reads version {expected}"
+        in capsys.readouterr().err
+    )
+    assert not scores_path(Settings()).exists()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("task_id", 12), ("variant", "team"), ("repetition", 2), ("code_hash", "b" * 64)],
+)
+def test_another_revision_under_the_same_key_is_a_difference(field: str, value) -> None:
+    # Rows are matched by run, revision number and suite. Two rows that match and have the
+    # same result may still be about other code, another task, variant or repetition.
+    key = RevisionKey(
+        run_id="run-1",
+        task_id=11,
+        variant="single-oneshot",
+        repetition=1,
+        revision=1,
+        code_hash="a" * 64,
+    )
+    row = SuiteScore(
+        revision=key,
+        suite="asserts",
+        passed=True,
+        outcomes=["pass", "pass"],
+        loaded=True,
+        end_reason="completed",
+        final_line_seen=None,
+    )
+    other = row.model_copy(update={"revision": key.model_copy(update={field: value})})
+
+    assert compare([row], [row]) == []
+    assert compare([row], [other]) == [
+        f"run run-1, revision 1, asserts: {field}: {getattr(key, field)} -> {value}"
+    ]
 
 
 def _events() -> list:
