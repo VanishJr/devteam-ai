@@ -10,6 +10,13 @@ list), whether the code loaded, how the execution ended and, for MBPP+, whether 
 line was seen. Never test text, assertion messages or output: `SuiteResult` of the harness
 has no field for them, and this file stores only its fields.
 
+Each pass also stores its conditions, what it scored and how: the head of the event log,
+the sandbox image and limits, the hashes of the sweep's two files, and one SHA-256 over the
+hidden records it used. That hash is the only value here that is computed from the text of
+the hidden records. It shows that the records changed between two passes and nothing else:
+the split gives every record a long random marker, so no record can be found by trying
+texts against the hash.
+
 Passes. Every `devteam score` is a new pass with its own number. A pass is complete only
 once it has a row in `finished_passes`. A pass stopped by a Docker failure or Ctrl-C keeps
 the rows it wrote, but without that row it does not count. The protocol scores a sweep
@@ -61,6 +68,9 @@ CREATE TABLE passes (
     -- sweep. A later change of which run counts shows as a different hash.
     manifest_sha256   TEXT CHECK (manifest_sha256 IS NULL OR length(manifest_sha256) = 64),
     closure_sha256    TEXT CHECK (closure_sha256 IS NULL OR length(closure_sha256) = 64),
+    -- One SHA-256 over the hidden records of the scored tasks, as the pass loaded them. A
+    -- new split (`devteam data split --force`) shows as a different hash.
+    hidden_sha256     TEXT NOT NULL CHECK (length(hidden_sha256) = 64),
     started_at        TEXT NOT NULL,
     CHECK ((manifest_sha256 IS NULL) = (closure_sha256 IS NULL))
 ) STRICT;
@@ -210,6 +220,7 @@ class PassConditions(BaseModel):
     sandbox_output_mb: int = Field(gt=0)
     manifest_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     closure_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    hidden_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 def limit_conditions(limits: SandboxLimits) -> dict[str, float]:

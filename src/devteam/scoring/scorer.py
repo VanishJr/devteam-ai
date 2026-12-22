@@ -25,13 +25,14 @@ What is refused, before anything is written:
 - A second `devteam score` while one is running (`scores.lock` in the state folder).
 
 Each command is a new pass of the scores database, which records what was scored: the
-head, the image, every limit of the sandbox, and the hashes of the sweep's two files. A
-pass counts only when it is complete. Docker failing, the sandbox image changing (checked on every
-report, and by asking Docker for the image of the tag again after the last execution), or
-Ctrl-C stops it with nothing counted, and the next command starts a new pass. A complete
-pass is compared with the previous complete pass of the same sweep or run: conditions
-first, then every result. Every difference is printed, and the exit code is 2 when there
-is one (protocol, section 10: a sweep is scored twice and the two passes compared).
+head, the image, every limit of the sandbox, the hashes of the sweep's two files, and one
+hash over the hidden records it used. A pass counts only when it is complete. Docker
+failing, the sandbox image changing (checked on every report, and by asking Docker for the
+image of the tag again after the last execution), or Ctrl-C stops it with nothing counted,
+and the next command starts a new pass. A complete pass is compared with the previous
+complete pass of the same sweep or run: conditions first, then every result. Every
+difference is printed, and the exit code is 2 when there is one (protocol, section 10: a
+sweep is scored twice and the two passes compared).
 
 Nothing flows back to the agents: no run-time module may import this module
 (`uv run lint-imports`), and the output names runs, revisions and suites, never tests. The
@@ -41,10 +42,11 @@ Requirements (docs/requirements.md): F8, N4, N7, E1.
 """
 
 import dataclasses
+import hashlib
 import os
 import sqlite3
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,7 +83,7 @@ from devteam.scoring.scores import (
 )
 from devteam.storage.artifacts import ArtifactCorruptedError, ArtifactStore
 from devteam.storage.db import SCHEMA_VERSION, connect, schema_version
-from devteam.storage.event_log import Event, EventLog
+from devteam.storage.event_log import Event, EventLog, canonical_json
 from devteam.storage.queries import INTERRUPTED, STATE_AFTER_EVENT
 
 # The run-time database in the state folder. `orchestrator.launch.database_path` names the
@@ -107,12 +109,14 @@ class ScoringStoppedError(Exception):
 class Target:
     """What one pass scores: its conditions, and every revision with its code.
 
-    `limits` are the limits of every execution of the pass, the ones in `conditions`.
+    `limits` are the limits of every execution of the pass and `records` the hidden records
+    of its tasks, by task ID: the ones that `conditions` names.
     """
 
     conditions: PassConditions
     revisions: list[tuple[RevisionKey, str]]
     limits: SandboxLimits
+    records: Mapping[int, HiddenRecord]
 
 
 @dataclass(frozen=True)
@@ -147,7 +151,6 @@ def score_command(
         return _refuse(f"could not read the settings: {error}")
     try:
         found = _what_to_score(settings, sweep, run)
-        records = _hidden_records(found.revisions)
         if sandbox is None:
             sandbox, image_check = DockerSandbox(), _docker_image
         if image_check is None:
@@ -159,7 +162,7 @@ def score_command(
         return _refuse(str(error))
     try:
         with _lock(settings.state_dir):
-            return _score(settings, target, records, sandbox, image_check)
+            return _score(settings, target, sandbox, image_check)
     except (ScoringRefusedError, ScoresDatabaseError) as error:
         return _refuse(str(error))
     except ScoringStoppedError as error:
@@ -181,8 +184,8 @@ def _what_to_score(settings: Settings, sweep: str | None, run: str | None) -> Ta
     """Check the sweep or run and return the conditions and revisions of its pass.
 
     The image is not known yet: the caller asks Docker once every input has been checked.
-    The code of every revision is read here, so a missing or damaged artifact refuses the
-    whole command before a pass starts.
+    The code of every revision and the hidden record of every task are read here, so a
+    missing or damaged one refuses the whole command before a pass starts.
     """
     if sweep is not None:
         load_manifest(settings.state_dir, sweep)  # a malformed id or no manifest: refused first
@@ -207,6 +210,7 @@ def _what_to_score(settings: Settings, sweep: str | None, run: str | None) -> Ta
             run_ids = [target]
         revisions = _with_code(ArtifactStore(conn), _revisions(events, run_ids))
     head, manifest_hash, closure_hash = closed
+    records = _hidden_records(revisions)
     limits = scoring_limits(settings)
     conditions = PassConditions(
         scope=scope,
@@ -216,9 +220,10 @@ def _what_to_score(settings: Settings, sweep: str | None, run: str | None) -> Ta
         image=NO_IMAGE_YET,
         manifest_sha256=manifest_hash,
         closure_sha256=closure_hash,
+        hidden_sha256=_records_sha256(records),
         **limit_conditions(limits),
     )
-    return Target(conditions, revisions, limits)
+    return Target(conditions, revisions, limits, records)
 
 
 def _read_only(database: Path) -> sqlite3.Connection:
@@ -435,6 +440,19 @@ def _hidden_records(revisions: Sequence[tuple[RevisionKey, str]]) -> dict[int, H
     }
 
 
+def _records_sha256(records: Mapping[int, HiddenRecord]) -> str:
+    """Return one SHA-256 over the hidden records of a pass, in the order of their task IDs.
+
+    It is taken over the records as this pass loaded them, not over the files again, so it
+    names what the executions used. A new split gives every record a new marker, and so
+    another hash.
+    """
+    digest = hashlib.sha256()
+    for task_id in sorted(records):
+        digest.update(canonical_json(records[task_id].model_dump()).encode("ascii") + b"\n")
+    return digest.hexdigest()
+
+
 @contextmanager
 def _lock(state_dir: Path) -> Iterator[None]:
     """Hold the scorer's lock file while the block runs; refuse if another process holds it."""
@@ -458,7 +476,6 @@ def _lock(state_dir: Path) -> Iterator[None]:
 def _score(
     settings: Settings,
     target: Target,
-    records: dict[int, HiddenRecord],
     sandbox: Sandbox,
     image_check: Callable[[], str],
 ) -> int:
@@ -473,7 +490,8 @@ def _score(
         solved = 0
         for number, (revision, code) in enumerate(target.revisions, start=1):
             try:
-                result = run_suites(code, records[revision.task_id], sandbox, target.limits)
+                record = target.records[revision.task_id]
+                result = run_suites(code, record, sandbox, target.limits)
             except SandboxUnavailable as error:
                 raise ScoringStoppedError(f"Docker failed: {error}") from None
             if result.image != conditions.image:
