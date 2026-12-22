@@ -45,7 +45,7 @@ Requires [uv](https://docs.astral.sh/uv/) and Docker (Docker Desktop on Windows 
 Generated code runs only in the sandbox image; build it once, and again when it changes:
 
 ```bash
-docker build --tag devteam-sandbox:3 src/devteam/sandbox/image
+docker build --provenance=false --tag devteam-sandbox:3 src/devteam/sandbox/image
 ```
 
 ```bash

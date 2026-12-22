@@ -82,7 +82,7 @@ uv run devteam data freeze --folder DIR   # the same draw into an empty folder, 
 uv run devteam score --sweep SWEEP_ID    # score a closed sweep on the hidden tests (Docker)
 uv run devteam score --run RUN_ID        # one finished run: of a closed sweep, or on a dev task
 uv run pytest -m docker      # only the sandbox tests with real containers (needs Docker)
-docker build --tag devteam-sandbox:3 src/devteam/sandbox/image   # build the sandbox image
+docker build --provenance=false --tag devteam-sandbox:3 src/devteam/sandbox/image   # build the sandbox image
 uv run devteam serve         # dashboard on http://127.0.0.1:8000
 ```
 
