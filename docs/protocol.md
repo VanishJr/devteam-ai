@@ -238,16 +238,19 @@ All of these except cost and stop reasons are computed on the scoring side.
 - **Infrastructure failures** are a provider outage that outlasts the gateway's retries, a Docker
   daemon failure and a host crash. Such a run is voided and started again once, with the next
   start number: the new run reuses no response of the voided run and its budget begins at zero.
-  An entry of the manifest gets a new start number only once. If an infrastructure failure hits
-  the new run too, that run is not voided: it keeps its start number and is resumed after every
-  such failure, with no extra budget (section 4), until it reaches a final event. Voided runs
-  stay in the log and are counted per variant. Everything else is a result: malformed output, a
-  timeout of generated code, an exhausted budget, a refusal.
-- **Which run counts.** For an entry of the manifest (task, variant, repetition), the highest
-  start number is taken over all runs of the entry, with or without a final event, and only a
-  run with that start number and a final event counts: once an entry is started again with the
-  next start number, no run with a lower start number counts, not even one that reached a final
-  event. The sweep cannot be closed until every entry has a run that counts.
+  An entry of the manifest gets a new start number only once, and never after one of its runs
+  has reached a final event. If an infrastructure failure hits the new run too, that run is not
+  voided: it keeps its start number and is resumed after every such failure, with no extra
+  budget (section 4), until it reaches a final event. Voided runs stay in the log and are
+  counted per variant. Everything else is a result: malformed output, a timeout of generated
+  code, an exhausted budget, a refusal.
+- **Which run counts.** The first start of an entry of the manifest (task, variant, repetition)
+  has start number 1; the log stores a start number only from the second start on. For each
+  entry, the highest start number is taken over all runs of the entry, with or without a final
+  event, and only a run with that start number and a final event counts. So once an entry is
+  started again with the next start number, no run with a lower start number counts, even if it
+  has a final event against the rule above or reaches one later. The sweep cannot be closed
+  until every entry has a run that counts.
 - **Scoring** runs on one machine, one execution at a time, twice. The two passes are compared and
   every difference is reported.
 - **Rerun rule.** After the tag, prompts and configuration never change. A harness bug that
