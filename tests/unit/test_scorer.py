@@ -9,6 +9,7 @@ reach the scores database or the output.
 """
 
 import dataclasses
+import errno
 import hashlib
 import math
 import os
@@ -1712,12 +1713,95 @@ def test_a_second_scorer_is_refused_while_the_lock_is_held(world: World, capsys)
     exit_code = score(sandbox, sweep=sweep_id)
 
     assert exit_code == 1
-    assert "another `devteam score` is running" in capsys.readouterr().err
+    assert f"another `devteam score` is running: process 4242 holds {lock}" in (
+        capsys.readouterr().err
+    )
     assert sandbox.calls == []
     assert lock.exists()  # the lock of the other process is left alone
     lock.unlink()
     assert score(sweep=sweep_id) == 0
     assert not lock.exists()  # a pass removes its own lock
+
+
+@pytest.mark.parametrize("content", [f"{SECRET}\n", "4" * 5000, ""])
+def test_a_lock_file_without_a_process_id_is_not_quoted(world: World, capsys, content: str) -> None:
+    sweep_id = make_sweep(world)
+    (world.state / scorer.LOCK_FILE).write_text(content, "utf-8")
+
+    exit_code = score(sweep=sweep_id)
+
+    message = capsys.readouterr().err
+    assert exit_code == 1
+    assert "another `devteam score` is running: an unknown process holds" in message
+    assert SECRET not in message and "4" * 20 not in message
+
+
+def test_a_lock_file_that_cannot_be_written_is_refused_and_removed(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # A full disk: the lock file can be made, but the process ID cannot be written to it.
+    sweep_id = make_sweep(world)
+
+    class FileOnAFullDisk:
+        """Stands for the open lock file: the write fails, leaving the block closes it."""
+
+        def __init__(self, handle: int) -> None:
+            self.handle = handle
+
+        def __enter__(self) -> "FileOnAFullDisk":
+            return self
+
+        def __exit__(self, *error) -> None:
+            os.close(self.handle)
+
+        def write(self, text: str) -> None:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    sandbox = JudgingSandbox()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scorer.os, "fdopen", lambda handle, *_, **__: FileOnAFullDisk(handle))
+        exit_code = score(sandbox, sweep=sweep_id)
+
+    assert exit_code == 1
+    assert "cannot write the lock file" in capsys.readouterr().err
+    assert sandbox.calls == []
+    assert not (world.state / scorer.LOCK_FILE).exists()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="needs a folder that this user cannot write to",
+)
+def test_a_state_folder_that_cannot_be_written_is_refused(world: World, capsys) -> None:
+    sweep_id = make_sweep(world)
+    world.state.chmod(0o555)
+
+    try:
+        exit_code = score(sweep=sweep_id)
+    finally:
+        world.state.chmod(0o755)
+
+    assert exit_code == 1
+    assert "cannot make the lock file" in capsys.readouterr().err
+    assert not scores_path(Settings()).exists()
+
+
+def test_a_lock_file_is_removed_when_the_scorer_is_stopped_while_writing_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sweep_id = make_sweep(world)
+
+    def stopped(handle: int, *arguments, **options):
+        os.close(handle)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scorer.os, "fdopen", stopped)
+        exit_code = score(sweep=sweep_id)
+
+    assert exit_code == scorer.EXIT_STOPPED_BY_USER
+    assert not (world.state / scorer.LOCK_FILE).exists()
 
 
 def test_the_scorer_reads_the_database_that_the_engine_writes(world: World) -> None:
