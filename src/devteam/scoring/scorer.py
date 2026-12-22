@@ -315,12 +315,19 @@ def _check_closed(
             "its end was removed or rewritten. If the sweep was closed while this command "
             "was reading the log, score again"
         )
-    later = [event.seq for event in events if event.project_id == sweep_id and event.seq > head[0]]
+    runs = _sweep_runs(events, sweep_id, head[0])
+    # An event of the sweep names it as its project. An event that only carries the ID of
+    # one of its runs is one too: the recorded head must cover everything that is scored.
+    later = [
+        event.seq
+        for event in events
+        if event.seq > head[0] and (event.project_id == sweep_id or event.run_id in runs)
+    ]
     if later:
         raise ScoringRefusedError(
             f"sweep {sweep_id} has events after it was closed, from event {later[0]} on"
         )
-    _check_counted_runs(closure, _sweep_runs(events, sweep_id, head[0]))
+    _check_counted_runs(closure, runs)
     return head, manifest_hash, closure_hash
 
 
