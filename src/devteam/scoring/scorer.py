@@ -8,7 +8,7 @@ variant or repetition is not scored. Both commands run every saved revision (eve
 execution at a time (docs/protocol.md, section 10), and store the results in the scores
 database (`scoring.scores`), never in the run-time database, which is opened read-only.
 
-What is refused, before anything is written:
+What is refused, before a pass starts:
 
 - A sweep that is not closed. Closing (`devteam eval`, B-18) writes `closed.json`: the
   SHA-256 of the manifest, the head of the event log and the run that counts for each entry
@@ -29,18 +29,29 @@ What is refused, before anything is written:
 - A revision number that appears twice in one run, a revision whose code is missing from
   the artifact store, and a task without a valid hidden record.
 - Docker that is not running or a sandbox image that is not built.
-- A second `devteam score` while one is running (`scores.lock` in the state folder), and
-  a scores database that SQLite cannot open or start a pass in.
+- A second `devteam score` while one is running (`scores.lock` in the state folder), a
+  state folder in which that lock file cannot be made or written, and a scores database
+  that SQLite cannot open or start a pass in.
 
 Each command is a new pass of the scores database, which records what was scored: the
 head, the image, every limit of the sandbox, the hashes of the sweep's two files, and one
 hash over the hidden records it used. A pass counts only when it is complete. Docker
-failing, the sandbox image changing (checked on every report, and by asking Docker for the
-image of the tag again after the last execution), or Ctrl-C stops it with nothing counted,
-and the next command starts a new pass. A complete pass is compared with the previous
-complete pass of the same sweep or run: conditions first, then every result. Every
-difference is printed, and the exit code is 3 when there is one (protocol, section 10: a
-sweep is scored twice and the two passes compared).
+failing, the sandbox image changing, an error of the scores database or Ctrl-C stops it
+with nothing counted, and the next command starts a new pass. A complete pass is compared
+with the previous complete pass of the same sweep or run: conditions first, then every
+result. Every difference is printed, and the exit code is 3 when there is one (protocol,
+section 10: a sweep is scored twice and the two passes compared). If the scores database
+fails after the pass is complete, the pass counts and the message says that it was not
+compared.
+
+How far the image check goes. Docker is asked for the image of the sandbox tag before the
+first execution and again after the last one, and another answer stops the pass. In
+between, the scorer compares the image that the harness reports for each revision, which
+is the image of the first of its two executions. The Docker sandbox asks Docker once, at
+its first execution, and repeats that answer from then on, so after that execution only
+the question at the end can show a tag that was built again. A tag that named another
+image for a while and the first one again at the end is not noticed: the containers start
+by tag, not by image ID.
 
 Nothing flows back to the agents: no run-time module may import this module
 (`uv run lint-imports`), and the output names runs, revisions and suites, never tests. The
@@ -111,7 +122,7 @@ NO_IMAGE_YET = "(asked of Docker once the inputs are checked)"
 
 
 class ScoringRefusedError(Exception):
-    """The sweep or run cannot be scored. The message says why; nothing was written."""
+    """The sweep or run cannot be scored. The message says why; no pass was started."""
 
 
 class ScoringStoppedError(Exception):

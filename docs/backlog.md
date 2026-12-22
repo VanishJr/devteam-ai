@@ -355,7 +355,7 @@ held-out.
 
 ### B-17 · Scorer command and scores database · P0
 
-**Owner:** Artur · **Issue:** #17 · **PR:** #90 · **Closed:** – · **Done by:** Artur (scorer, scores database, record of a closed sweep, `devteam score`)
+**Owner:** Artur · **Issue:** #17 · **PR:** #90 · **Closed:** – · **Done by:** Artur (scorer, scores database, record of a closed sweep, `devteam score`), Ivan (review fixes: every sandbox limit and a hash of the hidden records in the pass conditions, run start number, sweep files read once, runs of the manifest only, refusals instead of tracebacks, exit code 3, tests for the checks that had none)
 
 **Why:** success is decided by hidden tests, independently of the agents.
 

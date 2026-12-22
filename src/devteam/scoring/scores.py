@@ -18,9 +18,10 @@ the split gives every record a long random marker, so no record can be found by 
 texts against the hash.
 
 Passes. Every `devteam score` is a new pass with its own number. A pass is complete only
-once it has a row in `finished_passes`. A pass stopped by a Docker failure or Ctrl-C keeps
-the rows it wrote, but without that row it does not count. The protocol scores a sweep
-twice and compares the passes (section 10); `compare` lists every difference.
+once it has a row in `finished_passes`. A pass that stops part way (a Docker failure,
+another sandbox image, an error of this database, Ctrl-C) keeps the rows it wrote, but
+without that row it does not count. The protocol scores a sweep twice and compares the
+passes (section 10); `compare` lists every difference.
 
 History is append-only, as in the run-time database: every table rejects UPDATE, DELETE
 and an INSERT that would replace a row, and a finished pass takes no further row.
