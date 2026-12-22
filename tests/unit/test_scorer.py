@@ -1039,6 +1039,39 @@ def test_a_pass_records_the_hashes_of_the_files_that_closed_the_sweep(world: Wor
     assert (conditions.image, conditions.scoring_timeout_s) == (IMAGE, 60)
 
 
+@pytest.mark.parametrize("target", ["sweep", "run"])
+def test_each_sweep_file_is_read_once_and_hashed_as_it_was_read(
+    world: World, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    # One read per file: with a read to check a file and another to hash it, the recorded
+    # hash could be of other bytes than the ones that were checked.
+    sweep_id = make_sweep(world)
+    run_id = load_closure(world.state, sweep_id).runs[0].run_id
+    folder = sweep_folder(world.state, sweep_id)
+    hashes = {
+        name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
+        for name in (MANIFEST_FILE, CLOSED_FILE)
+    }
+    open_file, opened = Path.open, []
+
+    def counting_open(path: Path, *arguments, **options):
+        # `Path.read_bytes` and `Path.read_text` both open the file through `Path.open`.
+        if path.parent == folder:
+            opened.append(path.name)
+        return open_file(path, *arguments, **options)
+
+    monkeypatch.setattr(Path, "open", counting_open)
+
+    exit_code = score(sweep=sweep_id) if target == "sweep" else score(run=run_id)
+
+    with closing(scores_db()) as conn:
+        conditions = read_conditions(conn, 1)
+    assert exit_code == 0
+    assert sorted(opened) == sorted(hashes)
+    assert conditions.manifest_sha256 == hashes[MANIFEST_FILE]
+    assert conditions.closure_sha256 == hashes[CLOSED_FILE]
+
+
 # --- Review of #90: comparing passes ---
 
 
