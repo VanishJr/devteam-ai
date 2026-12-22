@@ -100,6 +100,7 @@ from devteam.storage.queries import INTERRUPTED, STATE_AFTER_EVENT
 RUN_TIME_DATABASE = "devteam.db"
 MAX_TASK_ID_DIGITS = 9  # a benchmark task ID is a small number; longer text is not one
 LOCK_FILE = "scores.lock"
+MAX_PROCESS_ID_DIGITS = 10  # of the process ID in the lock file: a 32-bit number at most
 PROGRESS_EVERY = 10  # print a progress line after this many scored revisions
 EXIT_DIFFERS = 2  # the pass is complete and counts, but differs from the one before
 EXIT_STOPPED_BY_USER = 130
@@ -583,22 +584,47 @@ def _records_sha256(records: Mapping[int, HiddenRecord]) -> str:
 
 @contextmanager
 def _lock(state_dir: Path) -> Iterator[None]:
-    """Hold the scorer's lock file while the block runs; refuse if another process holds it."""
-    state_dir.mkdir(parents=True, exist_ok=True)
+    """Hold the scorer's lock file while the block runs; refuse if another process holds it.
+
+    Also refused: a state folder in which the file cannot be made or written, a read-only
+    one or a full disk for example. The folder exists: the run-time database is in it.
+    """
     path = state_dir / LOCK_FILE
     try:
         handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
         raise ScoringRefusedError(
-            f"another `devteam score` is running ({path} exists). If none is running, the "
-            "last one stopped without cleaning up: delete the file and score again"
+            f"another `devteam score` is running: {_lock_holder(path)} holds {path}. If that "
+            "process is not running any more, it stopped without cleaning up: delete the "
+            "file and score again"
         ) from None
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
-            file.write(f"{os.getpid()}\n")
+    except OSError as error:  # for example a folder that this user cannot write to
+        raise ScoringRefusedError(f"cannot make the lock file {path}: {error.strerror}") from None
+    try:  # from here on the file is ours: it is removed however the block ends
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
+                file.write(f"{os.getpid()}\n")
+        except OSError as error:  # for example a full disk: the file exists, the write fails
+            raise ScoringRefusedError(
+                f"cannot write the lock file {path}: {error.strerror}"
+            ) from None
         yield
     finally:
         path.unlink(missing_ok=True)
+
+
+def _lock_holder(path: Path) -> str:
+    """Name the process that holds the lock file, by the process ID written in it.
+
+    Anything else in the file is not repeated: a process ID is a few digits only. The file
+    is empty for a moment, between its creation and the write of the process ID.
+    """
+    try:
+        text = path.read_text(encoding="ascii").strip()
+    except (OSError, ValueError):  # gone in the meantime, not readable, not ASCII
+        text = ""
+    is_process_id = text.isdigit() and len(text) <= MAX_PROCESS_ID_DIGITS
+    return f"process {text}" if is_process_id else "an unknown process"
 
 
 def _score(
