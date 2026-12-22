@@ -383,6 +383,10 @@ held-out.
       come from one table in `devteam.llm.pricing`.
 - [ ] Runs execute at a fixed concurrency, with variants interleaved in a seeded order.
 - [ ] A restarted sweep continues without repeating a completed call.
+- [ ] After an infrastructure failure an entry of the manifest is started again once, with start
+      number 2 (protocol, section 10). If an infrastructure failure hits the new run too, it is
+      not voided: it is resumed with start number 2 and no extra budget, as often as needed, until
+      it has a final event. No entry gets start number 3.
 - [ ] When every entry of the manifest has a run that counts (protocol, section 10), the sweep is
       closed and the head hash of its event log is recorded.
 - [ ] The sweep is not closed while an entry of the manifest has no run that counts: it has no
