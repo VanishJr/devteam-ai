@@ -160,7 +160,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-07 · Hidden-test harness · P0
 
-**Owner:** Artur · **Issue:** #7 · **PR:** #80 · **Closed:** – · **Done by:** Artur (harness, loading of hidden records), Ivan (review fixes: final line that the code cannot spoil, reloadable results, refusal of empty MBPP+ scripts, errors without unknown keys)
+**Owner:** Artur · **Issue:** #7 · **PR:** #80 · **Closed:** 2026-12-17 · **Done by:** Artur (harness, loading of hidden records), Ivan (review fixes: final line that the code cannot spoil, reloadable results, refusal of empty MBPP+ scripts, errors without unknown keys)
 
 **Why:** scoring must give the right answer for a known-correct and a known-wrong solution before
 anything depends on it.
@@ -179,7 +179,7 @@ anything depends on it.
 
 ### B-08 · Reference check for every pool task · P0
 
-**Owner:** Artur · **Issue:** #8 · **PR:** #84 · **Closed:** – · **Done by:** Artur (reference check, pool listing, `devteam preflight`), Ivan (run on the real data, review fix: timeout reason code)
+**Owner:** Artur · **Issue:** #8 · **PR:** #84 · **Closed:** 2026-12-21 · **Done by:** Artur (reference check, pool listing, `devteam preflight`), Ivan (run on the real data, review fix: timeout reason code)
 
 **Why:** a task whose own reference solution fails in our sandbox would be failed by every variant
 or flip between runs. We must find such tasks before the lists are frozen, not after.
@@ -355,7 +355,7 @@ held-out.
 
 ### B-17 · Scorer command and scores database · P0
 
-**Owner:** Artur · **Issue:** #17 · **PR:** #90 · **Closed:** – · **Done by:** Artur (scorer, scores database, record of a closed sweep, `devteam score`), Ivan (review fixes: every sandbox limit and a hash of the hidden records in the pass conditions, run start number, sweep files read once, runs of the manifest only, refusals instead of tracebacks, exit code 3, tests for the checks that had none)
+**Owner:** Artur · **Issue:** #17 · **PR:** #90 · **Closed:** 2026-12-23 · **Done by:** Artur (scorer, scores database, record of a closed sweep, `devteam score`), Ivan (review fixes: every sandbox limit and a hash of the hidden records in the pass conditions, run start number, sweep files read once, runs of the manifest only, refusals instead of tracebacks, exit code 3, tests for the checks that had none)
 
 **Why:** success is decided by hidden tests, independently of the agents.
 
