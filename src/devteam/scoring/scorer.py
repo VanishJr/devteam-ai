@@ -38,7 +38,7 @@ failing, the sandbox image changing (checked on every report, and by asking Dock
 image of the tag again after the last execution), or Ctrl-C stops it with nothing counted,
 and the next command starts a new pass. A complete pass is compared with the previous
 complete pass of the same sweep or run: conditions first, then every result. Every
-difference is printed, and the exit code is 2 when there is one (protocol, section 10: a
+difference is printed, and the exit code is 3 when there is one (protocol, section 10: a
 sweep is scored twice and the two passes compared).
 
 Nothing flows back to the agents: no run-time module may import this module
@@ -102,7 +102,9 @@ MAX_TASK_ID_DIGITS = 9  # a benchmark task ID is a small number; longer text is 
 LOCK_FILE = "scores.lock"
 MAX_PROCESS_ID_DIGITS = 10  # of the process ID in the lock file: a 32-bit number at most
 PROGRESS_EVERY = 10  # print a progress line after this many scored revisions
-EXIT_DIFFERS = 2  # the pass is complete and counts, but differs from the one before
+# The pass is complete and counts, but differs from the one before. Not 2: that is what
+# argparse returns for a command line it cannot read, such as `devteam score` with no option.
+EXIT_DIFFERS = 3
 EXIT_STOPPED_BY_USER = 130
 NO_IMAGE_YET = "(asked of Docker once the inputs are checked)"
 
@@ -151,9 +153,11 @@ def score_command(
 
     Exactly one of `sweep` (a sweep id) and `run` (a run id). `sandbox` and `image_check`
     exist for tests. The command uses Docker, and `image_check` asks Docker for the image of
-    the sandbox tag, before the first execution and after the last. Exit codes: 0 when the
-    pass is complete, 2 when it is complete but differs from the previous one, 1 when
-    scoring was refused or stopped, 130 when stopped by Ctrl-C.
+    the sandbox tag, before the first execution and after the last.
+
+    Exit codes: 0 when the pass is complete, 3 when it is complete but differs from the
+    previous one, 1 when scoring was refused or stopped, 130 when stopped by Ctrl-C. The
+    command never returns 2 itself: that is argparse's code for a wrong command line.
     """
     if (sweep is None) == (run is None):
         return _refuse("give either --sweep or --run")
