@@ -8,13 +8,14 @@ they run is written here, not by a model, and it runs only inside the container.
 import shutil
 import subprocess
 import time
+import uuid
 from collections.abc import Iterator
 from typing import ClassVar
 
 import pytest
 
 from devteam.domain.models import MAX_MESSAGE_CHARS, ExecutionReport, TestCase
-from devteam.sandbox.base import Sandbox, SandboxLimits
+from devteam.sandbox.base import SandboxLimits
 from devteam.sandbox.docker_runner import (
     DEFAULT_IMAGE,
     IMAGE_DIR,
@@ -53,18 +54,32 @@ class TrackedDockerSandbox(DockerSandbox):
 
 
 @pytest.fixture(scope="module")
-def sandbox() -> Sandbox:
-    """Build the sandbox image from the Dockerfile (cached after the first build)."""
+def sandbox() -> Iterator[TrackedDockerSandbox]:
+    """Build the sandbox image from the Dockerfile (cached after the first build).
+
+    It is built under a tag of its own, not DEFAULT_IMAGE: a test run then does not move the
+    tag that a running sweep, preflight, scoring pass or dashboard reads, and a build of
+    DEFAULT_IMAGE elsewhere cannot remove the image that these tests run.
+    """
     if not docker_is_running():
         pytest.skip("no Docker daemon is running")
+    own_tag = f"{DEFAULT_IMAGE}-test-{uuid.uuid4().hex[:12]}"
     build = subprocess.run(  # noqa: S603
-        ["docker", "build", "--provenance=false", "--tag", DEFAULT_IMAGE, str(IMAGE_DIR)],  # noqa: S607
+        ["docker", "build", "--provenance=false", "--tag", own_tag, str(IMAGE_DIR)],  # noqa: S607
         capture_output=True,
         text=True,
         check=False,
     )
     assert build.returncode == 0, build.stderr[-3000:]
-    return TrackedDockerSandbox()
+    yield TrackedDockerSandbox(image=own_tag)
+    removal = subprocess.run(  # noqa: S603
+        ["docker", "image", "rm", own_tag],  # noqa: S607
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
+    )
+    assert removal.returncode == 0, removal.stderr
 
 
 def containers_left_by_this_run() -> set[str]:
@@ -108,7 +123,7 @@ def test_the_image_has_python_3_13_numpy_and_a_non_root_user(sandbox) -> None:
     report = sandbox.execute("", [case("image", source)], FAST)
 
     assert outcomes(report) == {"image": "pass"}, report.results[0].message
-    assert report.image.startswith(f"{DEFAULT_IMAGE}@sha256:")
+    assert report.image.startswith(f"{sandbox.image}@sha256:")
 
 
 # --- Criterion: one JSON line per finished test: pass, fail or error, with captured output ---
@@ -424,4 +439,6 @@ def test_a_container_that_cannot_start_is_a_setup_error(sandbox) -> None:
             return super()._start([*command[:-1], "--entrypoint=/missing", command[-1]])
 
     with pytest.raises(SandboxUnavailable, match="could not start the sandbox.*/missing"):
-        MissingProgram().execute(ADD, [case("t1", "assert add(1, 2) == 3")], FAST)
+        MissingProgram(image=sandbox.image).execute(
+            ADD, [case("t1", "assert add(1, 2) == 3")], FAST
+        )
