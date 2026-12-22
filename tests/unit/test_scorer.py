@@ -1627,6 +1627,92 @@ def test_no_row_of_the_scores_database_can_be_replaced(world: World) -> None:
                 conn.execute(statement, values)
 
 
+def test_a_stop_after_the_pass_is_complete_says_that_it_counts(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # Ctrl-C while the complete pass is compared with the one before: it has its
+    # `finished_passes` row, so the message must not say that it does not count.
+    sweep_id = make_sweep(world)
+    score(sweep=sweep_id)
+
+    def stopped(*arguments) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(scorer, "compare_passes", stopped)
+
+    exit_code = score(sweep=sweep_id)
+
+    with closing(scores_db()) as conn:
+        assert finished_passes(conn, "sweep", sweep_id) == [1, 2]
+    message = capsys.readouterr().err
+    assert exit_code == scorer.EXIT_STOPPED_BY_USER
+    assert "Pass 2 is complete and counts; it may not have been compared with pass 1" in message
+    assert "does not count" not in message
+
+
+def test_a_stop_right_after_the_pass_is_finished_says_that_it_counts(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # Ctrl-C between the write of the `finished_passes` row and anything after it: the
+    # scorer asks the database whether the pass is finished.
+    sweep_id = make_sweep(world)
+    finish_pass = scorer.finish_pass
+
+    def finish_then_stop(*arguments) -> None:
+        finish_pass(*arguments)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(scorer, "finish_pass", finish_then_stop)
+
+    exit_code = score(sweep=sweep_id)
+
+    with closing(scores_db()) as conn:
+        assert finished_passes(conn, "sweep", sweep_id) == [1]
+    message = capsys.readouterr().err
+    assert exit_code == scorer.EXIT_STOPPED_BY_USER
+    assert message.strip() == "devteam score: stopped. Pass 1 is complete and counts"
+
+
+def test_a_stop_before_the_finished_row_is_committed_says_that_it_does_not_count(
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # Ctrl-C after the `finished_passes` row is written and before its transaction is
+    # committed: the scorer's own connection sees the row, but it is rolled back.
+    sweep_id = make_sweep(world)
+
+    def stop_before_the_commit(conn: sqlite3.Connection, pass_id: int, scored: int) -> None:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("INSERT INTO finished_passes VALUES (?, ?, 'now')", (pass_id, scored))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(scorer, "finish_pass", stop_before_the_commit)
+
+    exit_code = score(sweep=sweep_id)
+
+    with closing(scores_db()) as conn:
+        assert finished_passes(conn, "sweep", sweep_id) == []
+    assert exit_code == scorer.EXIT_STOPPED_BY_USER
+    assert "The pass is not complete and does not count" in capsys.readouterr().err
+
+
+def test_a_stop_during_the_pass_says_that_it_does_not_count(world: World, capsys) -> None:
+    sweep_id = make_sweep(world)
+
+    class StoppedAtTheThirdExecution(JudgingSandbox):
+        def execute(self, code, tests, limits):
+            if len(self.calls) == 2:
+                raise KeyboardInterrupt
+            return super().execute(code, tests, limits)
+
+    exit_code = score(StoppedAtTheThirdExecution(), sweep=sweep_id)
+
+    with closing(scores_db()) as conn:
+        assert finished_passes(conn, "sweep", sweep_id) == []
+    assert exit_code == scorer.EXIT_STOPPED_BY_USER
+    assert "The pass is not complete and does not count" in capsys.readouterr().err
+    assert not (world.state / scorer.LOCK_FILE).exists()
+
+
 def draft_scores_database(path: Path) -> None:
     """Make a scores database of this schema version whose `passes` table lacks a column."""
     schema = "\n".join(
