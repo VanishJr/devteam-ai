@@ -409,10 +409,23 @@ class DockerSandbox:
         return self._image_ref
 
     def _start(self, command: list[str]) -> subprocess.Popen[bytes]:
-        """Start the `docker run` client process with pipes for stdin, stdout and stderr."""
+        """Start the `docker run` client process with pipes for stdin, stdout and stderr.
+
+        The client gets a session of its own. A terminal sends Ctrl-C to every process of the
+        session's foreground group, and the client would pass it on to the code in the
+        container: a run that should finish would get a wrong result. Windows has no
+        sessions and ignores the option, so there Ctrl-C still reaches the client.
+
+        For the same reason, closing the terminal ends this process but not the client. A
+        container left that way is listed by `docker ps --filter label=devteam.sandbox`.
+        """
         try:
             return subprocess.Popen(  # noqa: S603 - a fixed docker command, no shell
-                command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
             )
         except FileNotFoundError:
             raise SandboxUnavailable(
@@ -454,6 +467,7 @@ class DockerSandbox:
                 text=True,
                 timeout=DOCKER_CALL_TIMEOUT_S,
                 check=False,
+                start_new_session=True,  # as in `_start`: Ctrl-C is for the host process only
             )
         except (OSError, subprocess.TimeoutExpired):
             return None
