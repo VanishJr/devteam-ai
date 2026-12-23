@@ -89,7 +89,10 @@ def report_command(*, sweep: str) -> int:
                 f"the manifest or closing record of sweep {sweep} changed after scoring pass "
                 f"{passes[-1]}"
             )
-        with closing(connect(database_path(settings))) as conn:
+        database = database_path(settings)
+        if not database.exists():  # connecting would make an empty one
+            raise ReportRefusedError(f"there is no run-time database {database}")
+        with closing(connect(database)) as conn:
             check, events = EventLog(conn).read_verified()
             calls = read_calls(conn, sweep)
         if not check.ok:

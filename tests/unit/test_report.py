@@ -53,10 +53,17 @@ INPUT_TOKENS, OUTPUT_TOKENS = 300, 100  # per call
 
 
 class CodeLLM:
-    """Correct code for task 11, wrong code for task 12, no valid output for task 13."""
+    """Correct code for task 11, wrong code for task 12, no valid output for task 13.
 
-    def __init__(self) -> None:
+    `words` replaces the word in the code of a task; `output_tokens` is billed per call.
+    """
+
+    def __init__(
+        self, words: dict[int, str] | None = None, output_tokens: int = OUTPUT_TOKENS
+    ) -> None:
         """Start with no call."""
+        self.words = {11: "CORRECT", 12: "WRONG"} | (words or {})
+        self.output_tokens = output_tokens
         self.calls = 0
         self._lock = threading.Lock()
 
@@ -72,9 +79,9 @@ class CodeLLM:
         if task == "Task 13":
             text = "this is not a code revision"
         else:
-            word = "CORRECT" if task == "Task 11" else "WRONG"
+            word = self.words[int(task.removeprefix("Task "))]
             text = CodeRevision(code=f"def f():\n    return '{word}'\n").model_dump_json()
-        usage = TokenUsage(input_tokens=INPUT_TOKENS, output_tokens=OUTPUT_TOKENS)
+        usage = TokenUsage(input_tokens=INPUT_TOKENS, output_tokens=self.output_tokens)
         return LLMResponse(text=text, usage=usage, model_id="claude-haiku-5-5", stop="end")
 
 
@@ -119,13 +126,18 @@ class StubAuthor:
 
 
 class JudgingSandbox:
-    """The scoring sandbox: code with the word CORRECT passes every test. Never runs code."""
+    """The scoring sandbox: code with the word CORRECT passes every test. Never runs code.
+
+    Code with ONLY_ASSERTS or ONLY_PLUS passes that suite and fails the other. The MBPP+ suite
+    is the one with an expected final line.
+    """
 
     def execute(
         self, code: str, tests: Sequence[TestCase], limits: SandboxLimits
     ) -> ExecutionReport:
         """Pass or fail every test by the word in the code."""
-        good = "CORRECT" in code
+        suite = "ONLY_PLUS" if any(test.expect_final_line for test in tests) else "ONLY_ASSERTS"
+        good = "CORRECT" in code or suite in code
         results = [
             TestResult(
                 test_id=test.test_id,
@@ -180,11 +192,11 @@ def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return folders["var"]
 
 
-def make_engine(sandbox: LoadingSandbox | None = None) -> Engine:
+def make_engine(sandbox: LoadingSandbox | None = None, llm: CodeLLM | None = None) -> Engine:
     """Build an engine on the database of the settings."""
     return Engine(
         database=database_path(Settings()),
-        client=CodeLLM(),
+        client=llm or CodeLLM(),
         call_parameters={"provider": "scripted", "model": "scripted-llm", "effort": "medium"},
         token_cap=30_000,
         sandbox=sandbox or LoadingSandbox(),
@@ -193,9 +205,11 @@ def make_engine(sandbox: LoadingSandbox | None = None) -> Engine:
     )
 
 
-def make_sweep(state: Path, sandbox: LoadingSandbox | None = None) -> str:
+def make_sweep(
+    state: Path, sandbox: LoadingSandbox | None = None, llm: CodeLLM | None = None
+) -> str:
     """Run a sweep over the dev list, one variant, two repetitions; return its id."""
-    engine = make_engine(sandbox)
+    engine = make_engine(sandbox, llm)
     runner.eval_command(
         task_list="dev", variants=["single-oneshot"], repetitions=2, seed=5, engine=engine
     )
@@ -249,6 +263,18 @@ def test_the_pass_rate_averages_repetitions_first_then_tasks(state: Path) -> Non
     assert summary.usd == cost_usd("claude-haiku-5-5", 6 * INPUT_TOKENS, 6 * OUTPUT_TOKENS)
 
 
+def test_a_run_is_solved_only_if_both_hidden_suites_pass(state: Path) -> None:
+    sweep_id = make_sweep(state, llm=CodeLLM(words={11: "ONLY_ASSERTS", 12: "ONLY_PLUS"}))
+    score(sweep_id)
+    with closing(open_scores(scores_path(Settings()))) as conn:
+        passed = {(row.revision.task_id, row.suite) for row in read_pass(conn, 1) if row.passed}
+
+    (summary,) = _summaries(state, sweep_id)
+
+    assert passed == {(11, "asserts"), (12, "plus")}  # each passes one suite only
+    assert (summary.solved, summary.pass_rate) == (0, 0)
+
+
 def test_only_official_runs_count_and_reused_calls_are_counted_once(state: Path) -> None:
     sweep_id = make_sweep(state, LoadingSandbox(fail_calls=[1]))  # run 1 interrupted
     runner.eval_command(
@@ -267,7 +293,8 @@ def test_only_official_runs_count_and_reused_calls_are_counted_once(state: Path)
 
 def test_a_voided_start_is_reported_apart_from_the_official_runs(state: Path, capsys) -> None:
     gone = LoadingSandbox(fail_calls=[1], error=SandboxUnavailable("the daemon is gone"))
-    sweep_id = make_sweep(state, gone)
+    # The voided start bills other tokens than the official runs, so they cannot be mixed up.
+    sweep_id = make_sweep(state, gone, CodeLLM(output_tokens=7))
     runner.eval_command(resume=sweep_id, engine=make_engine())
     score(sweep_id)
     capsys.readouterr()
@@ -276,11 +303,12 @@ def test_a_voided_start_is_reported_apart_from_the_official_runs(state: Path, ca
 
     (summary,) = _summaries(state, sweep_id)
     out = capsys.readouterr().out
-    one_call = cost_usd("claude-haiku-5-5", INPUT_TOKENS, OUTPUT_TOKENS)
+    voided_call = cost_usd("claude-haiku-5-5", INPUT_TOKENS, 7)
     assert exit_code == 0
     # Seven billed calls: six of official runs and one of the voided start.
     assert (summary.runs, summary.input_tokens) == (6, 6 * INPUT_TOKENS)
-    assert (summary.voided, summary.voided_usd) == (1, one_call)
+    assert summary.output_tokens == 6 * OUTPUT_TOKENS
+    assert (summary.voided, summary.voided_usd) == (1, voided_call)
     assert "voided and started again: single-oneshot 1 (docker_failure 1)" in out
     assert "start rule broken" not in out
 
@@ -325,6 +353,19 @@ def test_a_changed_event_log_is_not_reported(state: Path, capsys) -> None:
 
     assert exit_code == 1
     assert "the event log fails its hash check at event 1" in capsys.readouterr().err
+
+
+def test_a_missing_run_time_database_is_refused_and_not_created(state: Path, capsys) -> None:
+    sweep_id = make_sweep(state)
+    score(sweep_id)
+    database = database_path(Settings())
+    database.unlink()
+
+    exit_code = report.report_command(sweep=sweep_id)
+
+    assert exit_code == 1
+    assert "there is no run-time database" in capsys.readouterr().err
+    assert not database.exists()
 
 
 def test_a_closing_record_changed_after_scoring_is_refused(state: Path, capsys) -> None:
