@@ -1,7 +1,9 @@
 """Resumable sweep over tasks, variants and repetitions (`devteam eval`).
 
 A sweep is every chosen variant times every task of a frozen list times every repetition.
-`devteam eval --list dev --variants single-oneshot --repetitions 3` starts one:
+With `--limit N` it takes only the first N tasks of the dev list; an official sweep always
+runs its whole list. `devteam eval --list dev --variants single-oneshot --repetitions 3`
+starts one:
 
 1. Checks, before anything is written: the variants exist and can run (only
    `single-oneshot` in v0.1, as in `devteam run`); the list can be read and every task has a
@@ -150,6 +152,7 @@ class LogView:
 def eval_command(
     *,
     task_list: SplitName | None = None,
+    limit: int | None = None,
     variants: Sequence[str] | None = None,
     repetitions: int | None = None,
     seed: int | None = None,
@@ -160,9 +163,10 @@ def eval_command(
     """Run `devteam eval` and return its exit code.
 
     Either `task_list` with `variants` and `repetitions` (a new sweep), or `resume` with the
-    id of an open sweep, whose manifest fixes everything else. `engine` exists for tests; the
-    command builds the engine from the settings. Exit codes: 0 when the sweep is closed, 1
-    when it was refused or stopped by a failure, 130 when stopped by Ctrl-C.
+    id of an open sweep, whose manifest fixes everything else. `limit` takes only the first
+    tasks of the dev list. `engine` exists for tests; the command builds the engine from the
+    settings. Exit codes: 0 when the sweep is closed, 1 when it was refused or stopped by a
+    failure, 130 when stopped by Ctrl-C.
     """
     try:
         settings = Settings()
@@ -172,9 +176,12 @@ def eval_command(
     try:
         settings.check_benchmark_mode()
         if resume is None:
-            manifest, tasks = _new_sweep(settings, task_list, variants, repetitions, seed, official)
+            manifest, tasks = _new_sweep(
+                settings, task_list, limit, variants, repetitions, seed, official
+            )
         else:
-            if (task_list, variants, repetitions, seed, official) != (
+            if (task_list, limit, variants, repetitions, seed, official) != (
+                None,
                 None,
                 None,
                 None,
@@ -231,6 +238,7 @@ def eval_command(
 def _new_sweep(
     settings: Settings,
     task_list: SplitName | None,
+    limit: int | None,
     variants: Sequence[str] | None,
     repetitions: int | None,
     seed: int | None,
@@ -249,6 +257,12 @@ def _new_sweep(
         )
     if official and task_list not in OFFICIAL_LISTS:
         raise SweepRefusedError(f"--official is for {' and '.join(OFFICIAL_LISTS)} only")
+    if limit is not None and task_list in OFFICIAL_LISTS:
+        raise SweepRefusedError(
+            "--limit is for the dev list: an official sweep runs its whole list"
+        )
+    if limit is not None and (type(limit) is not int or limit < 1):
+        raise SweepRefusedError(f"--limit must be 1 or more, got {limit!r}")
     if type(repetitions) is not int or repetitions < 1:
         raise SweepRefusedError(f"--repetitions must be 1 or more, got {repetitions!r}")
     if seed is not None and (type(seed) is not int or seed < 0):
@@ -263,6 +277,12 @@ def _new_sweep(
         raise SweepRefusedError(f"splits/{task_list}.txt holds no task")
     if len(set(task_ids)) != len(task_ids):
         raise SweepRefusedError(f"splits/{task_list}.txt names a task twice")
+    if limit is not None:
+        if limit > len(task_ids):
+            raise SweepRefusedError(
+                f"--limit {limit} is more than the {len(task_ids)} tasks of splits/{task_list}.txt"
+            )
+        task_ids = task_ids[:limit]
     tasks = _public_tasks(task_ids)
 
     runs = len(task_ids) * len(names) * repetitions

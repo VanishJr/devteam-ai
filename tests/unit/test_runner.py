@@ -263,6 +263,78 @@ def test_the_runs_start_in_the_order_of_the_manifest(folders: Folders) -> None:
     assert llm.calls == [f"Task {entry.task_id}: write f." for entry in manifest.entries]
 
 
+# --- B-21: `--limit` takes the first tasks of the dev list ---
+
+
+def test_a_limit_runs_only_the_first_tasks_of_the_dev_list(folders: Folders) -> None:
+    llm = SweepLLM()
+
+    exit_code = start(llm, limit=2, repetitions=1)
+
+    manifest = load_manifest(folders.state, the_sweep(folders))
+    first = LISTS["dev"][:2]
+    assert exit_code == 0
+    assert (manifest.task_list, manifest.task_ids) == ("dev", first)
+    assert llm.calls == [f"Task {task_id}: write f." for task_id in first]
+    assert load_closure(folders.state, manifest.sweep_id) is not None
+
+
+def test_a_limit_lowers_the_cost_bound(folders: Folders) -> None:
+    start(SweepLLM(), limit=1, repetitions=1)
+
+    manifest = load_manifest(folders.state, the_sweep(folders))
+    one_run = cost_usd(manifest.model, input_tokens=0, output_tokens=manifest.token_cap)
+    assert manifest.cost_bound_usd == str(one_run)
+
+
+@pytest.mark.parametrize("task_list", ["heldout_100", "extension"])
+@pytest.mark.parametrize("official", [False, True])
+def test_an_official_list_takes_no_limit(
+    folders: Folders, task_list: str, official: bool, capsys
+) -> None:
+    llm = SweepLLM()
+
+    exit_code = start(llm, task_list=task_list, official=official, limit=1)
+
+    assert exit_code == 1
+    assert capsys.readouterr().err != ""
+    assert not (folders.state / "sweeps").exists()
+    assert llm.calls == []
+
+
+def test_the_refusal_of_a_limit_on_an_official_list_says_why(folders: Folders, capsys) -> None:
+    start(SweepLLM(), task_list="heldout_100", official=True, limit=1)
+
+    assert "--limit is for the dev list" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("limit", "message"),
+    [
+        (0, "--limit must be 1 or more"),
+        (True, "--limit must be 1 or more"),
+        (len(LISTS["dev"]) + 1, "is more than the"),
+    ],
+)
+def test_a_limit_that_does_not_fit_the_list_is_refused(
+    folders: Folders, limit: int, message: str, capsys
+) -> None:
+    exit_code = start(SweepLLM(), limit=limit)
+
+    assert exit_code == 1
+    assert message in capsys.readouterr().err
+    assert not (folders.state / "sweeps").exists()
+
+
+def test_a_resumed_sweep_takes_no_limit(folders: Folders, capsys) -> None:
+    start(SweepLLM(), limit=2)
+
+    exit_code = runner.eval_command(resume=the_sweep(folders), limit=1)
+
+    assert exit_code == 1
+    assert "--resume takes no other option" in capsys.readouterr().err
+
+
 # --- B-18: before the first call it writes a manifest of the official runs ---
 
 

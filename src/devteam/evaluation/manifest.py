@@ -1,7 +1,8 @@
 """The files of a sweep: its manifest, its interrupted runs and its closing record.
 
-A sweep runs every chosen variant on every task of a frozen list, a number of times
-(repetitions). Its files live in `<state folder>/sweeps/<sweep id>/`:
+A sweep runs every chosen variant on every task of a frozen list, or on the first tasks of
+the dev list (`--limit`), a number of times (repetitions). `task_ids` of the manifest holds
+the tasks it runs. Its files live in `<state folder>/sweeps/<sweep id>/`:
 
 - `manifest.json`, written before the first model call. It lists the official runs, one
   entry per task, variant and repetition, in the order they start, and everything that
