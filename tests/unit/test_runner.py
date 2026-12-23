@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
+from devteam import demo
 from devteam.agents.templates import PLACEHOLDERS, PromptTemplates
 from devteam.benchmark import public
 from devteam.config import Settings
@@ -277,6 +278,14 @@ def test_a_limit_runs_only_the_first_tasks_of_the_dev_list(folders: Folders) -> 
     assert (manifest.task_list, manifest.task_ids) == ("dev", first)
     assert llm.calls == [f"Task {task_id}: write f." for task_id in first]
     assert load_closure(folders.state, manifest.sweep_id) is not None
+
+
+def test_the_demo_command_finds_the_sweep_in_the_first_line(folders: Folders, capsys) -> None:
+    start(SweepLLM(), limit=1, repetitions=1)
+
+    found = demo.SWEEP_ID.search(capsys.readouterr().out.splitlines()[0])
+    assert found is not None
+    assert found.group() == the_sweep(folders)
 
 
 def test_a_limit_lowers_the_cost_bound(folders: Folders) -> None:

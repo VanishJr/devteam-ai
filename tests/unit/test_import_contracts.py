@@ -20,7 +20,8 @@ group:
 - run-time side: the source modules of the two contracts, and every module inside them;
 - data or scoring side: `DATA_AND_SCORING_SIDE` below, the modules the contracts forbid;
 - CLI: `devteam.cli`, whose subcommands import inside their own bodies (implementation plan,
-  section 4.7);
+  section 4.7), and `devteam.demo`, which starts subcommands as processes and may not import
+  any devteam module;
 - parent package: `PARENT_PACKAGES` below, a package with modules of both sides inside. Its
   `__init__.py` may not import any devteam module.
 
@@ -65,7 +66,7 @@ DATA_AND_SCORING_SIDE = (
     "devteam.evaluation.report",
 )
 
-CLI = ("devteam.cli",)
+CLI = ("devteam.cli", "devteam.demo")
 CLI_FILE = SOURCE_ROOT / "cli.py"
 # The subcommands that start runs. Each imports its logic from run-time modules only, so the
 # contracts check everything it loads (issue #60, item 2).
@@ -277,6 +278,12 @@ def test_every_python_file_is_inside_a_package() -> None:
     assert files_outside_packages(SOURCE_ROOT) == []
 
 
+def test_the_demo_command_imports_no_devteam_module() -> None:
+    source = (SOURCE_ROOT / "demo.py").read_text(encoding="utf-8")
+
+    assert devteam_imports(source) == []
+
+
 def test_run_serve_and_eval_import_only_run_time_modules() -> None:
     run_time = read_contracts(PYPROJECT)[HIDDEN_DATA_CONTRACTS[0]]["source_modules"]
     source = CLI_FILE.read_text(encoding="utf-8")
@@ -466,12 +473,13 @@ FAKE_MODULES = [
 ]
 FAKE_RUN_TIME = ["devteam.agents", "devteam.benchmark.public"]
 FAKE_DATA_AND_SCORING = ("devteam.benchmark.split", "devteam.scoring")
+FAKE_CLI = ("devteam.cli",)
 FAKE_PARENTS = ("devteam", "devteam.benchmark")
 
 
 def test_modules_that_each_belong_to_one_group_pass() -> None:
     problems = classification_problems(
-        FAKE_MODULES, FAKE_RUN_TIME, FAKE_DATA_AND_SCORING, CLI, FAKE_PARENTS
+        FAKE_MODULES, FAKE_RUN_TIME, FAKE_DATA_AND_SCORING, FAKE_CLI, FAKE_PARENTS
     )
 
     assert problems == []
@@ -483,7 +491,7 @@ def test_modules_that_each_belong_to_one_group_pass() -> None:
 )
 def test_a_module_in_no_group_is_reported(new_module: str) -> None:
     problems = classification_problems(
-        [*FAKE_MODULES, new_module], FAKE_RUN_TIME, FAKE_DATA_AND_SCORING, CLI, FAKE_PARENTS
+        [*FAKE_MODULES, new_module], FAKE_RUN_TIME, FAKE_DATA_AND_SCORING, FAKE_CLI, FAKE_PARENTS
     )
 
     assert problems == [f"{new_module} belongs to no group ({HOW_TO_CLASSIFY})"]
@@ -493,7 +501,7 @@ def test_a_module_in_two_groups_is_reported() -> None:
     run_time = [*FAKE_RUN_TIME, "devteam.benchmark.split"]
 
     problems = classification_problems(
-        FAKE_MODULES, run_time, FAKE_DATA_AND_SCORING, CLI, FAKE_PARENTS
+        FAKE_MODULES, run_time, FAKE_DATA_AND_SCORING, FAKE_CLI, FAKE_PARENTS
     )
 
     assert problems == [
@@ -505,7 +513,7 @@ def test_a_listed_name_that_is_not_a_module_is_reported() -> None:
     run_time = [*FAKE_RUN_TIME, "devteam.gone"]
 
     problems = classification_problems(
-        FAKE_MODULES, run_time, FAKE_DATA_AND_SCORING, CLI, FAKE_PARENTS
+        FAKE_MODULES, run_time, FAKE_DATA_AND_SCORING, FAKE_CLI, FAKE_PARENTS
     )
 
     assert problems == ["devteam.gone is listed, but there is no such module"]
