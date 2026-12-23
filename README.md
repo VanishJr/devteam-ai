@@ -3,9 +3,10 @@
 Three LLM agents, a planner, a coder and a tester, will turn a short programming requirement into
 a Python function that has actually been executed and checked, not just agreed upon.
 
-> **Status (2026-12-22): v0.1 in progress.** Benchmark data, the sandbox, the hidden-test
-> harness, the budgeted LLM gateway, the run engine and a first dashboard page work. The
-> one-shot baseline on the dev set (backlog B-16 to B-19) completes v0.1. What each release
+> **Status (2026-12-23): v0.1 in progress.** Benchmark data, the sandbox, the hidden-test
+> harness, the budgeted LLM gateway, the run engine, the scorer, the sweep runner, the one-shot
+> agent with its prompt templates and a first dashboard page work. The one-shot pilot on the dev
+> set (backlog B-19) and the release itself (B-21) complete v0.1. What each release
 > contains is in [CHANGELOG.md](CHANGELOG.md); weekly progress is in [PROGRESS.md](PROGRESS.md).
 
 ## What it will do
@@ -94,9 +95,9 @@ Run the one-shot agent on one dev task from the command line (a task ID from `sp
 uv run devteam run --task <ID>
 ```
 
-Both start runs only with an API key in `.env` and the prompt templates of B-16; without them,
-the dashboard still opens and says why no run can start. The one command that runs the one-shot
-baseline on five dev tasks and prints the scores is added here with B-16 and B-18.
+Both start runs only with an API key in `.env`; without one, the dashboard still opens and says
+why no run can start. The one command that runs the one-shot baseline on five dev tasks and
+prints the scores is added here with B-21.
 
 ## Documentation
 

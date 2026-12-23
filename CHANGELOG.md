@@ -57,8 +57,10 @@ completes the release.
 - An append-only event log and an artifact store in SQLite (B-11, #51).
 - A read model, `list_runs` and `get_run`, that shows each run from its events, its artifacts
   and the call log (#79, closes issue #55).
-- `devteam run --task ID` runs `single-oneshot` on one dev task once the templates exist (B-16
-  in part, #77; dev tasks only, #86).
+- `devteam run --task ID` runs `single-oneshot` on one dev task (B-16, #77; dev tasks only,
+  #86).
+- The first prompt templates, version `v1`: the code call and the repair call of
+  `single-oneshot`, with the tuning log `src/devteam/agents/prompts/TUNING.md` (B-16).
 - Groundwork for the sweep runner: the engine can run a task inside a sweep and start a voided
   run again under a new start number, and `devteam.llm.pricing` holds the one price table
   (B-18 in part, #75, #91).
@@ -79,7 +81,6 @@ completes the release.
 
 ### Still open before the tag
 
-- B-16: prompt templates for the `single-oneshot` variant.
 - B-18: the sweep runner with its cost guard (`devteam eval`).
 - B-19: the one-shot pilot on the dev set.
 - B-21: the demo command in the README, which needs B-16 and B-18; tag `v0.1`, the GitHub release
