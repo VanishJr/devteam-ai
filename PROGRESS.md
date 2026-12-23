@@ -19,6 +19,69 @@ goes into a new entry.
 
 ---
 
+## 2026-12-23: Frozen task lists
+
+**Members:** Ivan Logutov wrote the freeze command, drew the lists and tightened the tests (B-09,
+taken over from Artur Yurchenko on 2026-12-21, because the result of the reference check exists
+only on Ivan's computer). Artur reviewed the lists (#93).
+
+**Completed:**
+- `devteam data freeze` (#85) draws the held-out, dev and extension lists from the eligible task
+  IDs of the reference check, with a fixed seed. It refuses to overwrite existing lists.
+- The lists are on `main` (#93), in one commit that holds only the three lists and
+  `splits/SHA256SUMS`: `d96589d782260407b842b8cedf9d9790d3593d6b`, `chore: add frozen task lists`.
+  At that commit `src/devteam/agents/prompts/` holds only its README, so no prompt template was in
+  the repository when the lists were fixed.
+- CI compares the lists with their recorded hashes since #93, which was the last open criterion of
+  B-01. #97 closes two gaps in that check: deleting all four files, and changing a list together
+  with its hash, now fail too.
+
+**Experiments and results:**
+- The draw ran once, on 2026-12-21, on the reference check result of 2026-12-18 (pool 378,
+  eligible 373). No model call.
+
+  | List | IDs | SHA-256 |
+  |---|---|---|
+  | `heldout_100.txt` | 100, drawn from IDs 11 to 510 | `5344eabdc713dc3e55465e71cf7b608744d4f8b6c3b86d93fe58cae75c11f473` |
+  | `dev.txt` | 30, drawn from IDs 511 to 974 | `cc54be746b115fdc75e9a099a9a2520030c889a2e53805e27fdc15699d009be7` |
+  | `extension.txt` | 236, all other eligible IDs except 1 to 10 | `6a77dbf4e13f51525e276203cc98602c2d28f451f50a6bca9890e134d3ff7f35` |
+
+- Drawing again into a temporary folder on 2026-12-23, at the commit above, gave four identical
+  files.
+- Tasks 737, 787 and 794 were left open in the entry of 2026-12-18. Before the draw, Ivan checked
+  the structure of their MBPP+ scripts without running them. Each script has 15 lines, no assert
+  and no function with an assert. It calls the task function in a loop and compares the result
+  with nothing. The scripts of three ordinary tasks, for comparison, have 28 lines and a function
+  with two asserts, called in a loop. So the three scripts do not check the result, our harness is
+  not at fault, and the three tasks stay excluded.
+- On 2026-12-23 `devteam preflight --tasks 737 787 794` was run at the commit above, on the image
+  `devteam-sandbox:3@sha256:10be728b…`. Each task got the same reason code as on 2026-12-18,
+  `none_passes_plus`. With `--tasks` the command writes nothing, so the saved result is unchanged.
+
+**Design changes:**
+- The draw ranks the eligible IDs by the SHA-256 of `<seed>:<task ID>` and takes the lowest. It
+  uses no random number generator, so the lists do not depend on the operating system or the
+  Python version, and anyone can repeat the draw from the three lists alone (`splits/README.md`).
+  The seed was fixed in #85, before the draw.
+
+**Obstacles and fixes:**
+- The branch of the reference check did not contain one fix of the sandbox yet (d92b62f, #81,
+  written on 2026-12-17 and merged on 2026-12-21): a container that ends with exit code 137 now
+  counts as out of memory, also without Docker's own mark. No other code in `scoring/` or
+  `sandbox/` changed between the check and the draw. The fix could change a verdict of the check
+  only if a container was killed after its last test had finished. The full check was not
+  repeated; the run on tasks 737, 787 and 794 above contains the fix.
+- The image that the check recorded (`devteam-sandbox:3@sha256:005d326a…`) no longer exists on
+  Ivan's computer, because the Docker tests rebuild the same tag. #96 (open) gives the tests a tag
+  of their own.
+
+**Links:** pull requests #85, #93 and #97, issues #9 (B-09) and #1 (B-01).
+
+**Next:**
+- B-16: write the prompt templates, on dev tasks only.
+- Add the `None` rule to the definition of "eligible" in protocol section 2 and proposal section 5
+  before the protocol is tagged. The held-out list does not depend on it; the dev list does.
+
 ## 2026-12-22: Start number rules in the protocol
 
 **Members:** Ivan Logutov wrote the rules and the pull request (#95). Wai Yan Tun commented on it
