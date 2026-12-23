@@ -72,9 +72,8 @@ uv run devteam data fetch     # download MBPP and MBPP+ into data/raw/
 uv run devteam data split     # public records to data/public/, hidden ones to data/hidden/
 ```
 
-The held-out, dev and extension lists are not part of the setup. The team draws them once and
-commits them to `splits/` (backlog B-09); do not draw your own there. Until that commit is on
-`main`, `devteam run` refuses every task.
+The held-out, dev and extension lists are not part of the setup. The team drew them once and
+committed them to `splits/` (backlog B-09); do not draw your own there.
 
 Optional, to repeat the draw as a check: `uv run devteam preflight` (it needs the sandbox image
 above), then `uv run devteam data freeze --folder <DIR>` with any empty folder outside the
@@ -97,7 +96,7 @@ uv run devteam run --task <ID>
 
 Both start runs only with an API key in `.env` and the prompt templates of B-16; without them,
 the dashboard still opens and says why no run can start. The one command that runs the one-shot
-baseline on five dev tasks and prints the scores is added here with B-16 to B-18.
+baseline on five dev tasks and prints the scores is added here with B-16 and B-18.
 
 ## Documentation
 
@@ -122,7 +121,7 @@ reference solutions, each record with a leak marker, to `data/hidden/`. A second
 markers, so it refuses to replace hidden records unless it is run with `--force`; run the leak
 audit of every sweep made with the earlier records first. See the license review in the proposal.
 
-After the reference check (`uv run devteam preflight`), the team draws the held-out, dev and
-extension lists once with `uv run devteam data freeze` and commits them, task IDs only, to
+After the reference check (`uv run devteam preflight`), the team drew the held-out, dev and
+extension lists once with `uv run devteam data freeze` and committed them, task IDs only, to
 `splits/` (backlog B-09). Nobody else runs that command without `--folder`; see
 [splits/README.md](splits/README.md).
