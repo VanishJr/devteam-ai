@@ -37,7 +37,7 @@ hidden-test scoring, budget-controlled LLM calls and the one-shot baseline.
 
 ### B-01 · CI pipeline · P0
 
-**Owner:** Ivan · **Issue:** #1 · **PR:** #47 · **Closed:** – · **Done by:** Ivan (workflow, hash check for `splits/`)
+**Owner:** Ivan · **Issue:** #1 · **PR:** #47, #93, #97 · **Closed:** 2026-12-23 · **Done by:** Ivan (workflow, hash check for `splits/`)
 
 **Why:** every push must run the tests and the hidden-data import contracts.
 
@@ -198,7 +198,7 @@ or flip between runs. We must find such tasks before the lists are frozen, not a
 
 ### B-09 · Freeze the held-out, dev and extension lists · P0
 
-**Owner:** Ivan · **Issue:** #9 · **PR:** #85 · **Closed:** – · **Done by:** Ivan (freeze command)
+**Owner:** Ivan · **Issue:** #9 · **PR:** #85, #93, #97 · **Closed:** 2026-12-23 · **Done by:** Ivan (freeze command, draw, tests that hold the lists)
 
 **Why:** the task lists must be fixed before any prompt is written, or the results are not
 held-out.
