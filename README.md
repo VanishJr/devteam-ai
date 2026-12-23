@@ -5,8 +5,8 @@ a Python function that has actually been executed and checked, not just agreed u
 
 > **Status (2026-12-23): v0.1 in progress.** Benchmark data, the sandbox, the hidden-test
 > harness, the budgeted LLM gateway, the run engine, the scorer, the sweep runner, the one-shot
-> agent with its prompt templates and a first dashboard page work. The one-shot pilot on the dev
-> set (backlog B-19) and the release itself (B-21) complete v0.1. What each release
+> agent with its prompt templates and a first dashboard page work, and the one-shot pilot on the
+> dev set has run (backlog B-19). The release itself (B-21) completes v0.1. What each release
 > contains is in [CHANGELOG.md](CHANGELOG.md); weekly progress is in [PROGRESS.md](PROGRESS.md).
 
 ## What it will do
