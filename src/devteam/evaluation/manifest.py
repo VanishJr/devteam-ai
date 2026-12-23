@@ -1,4 +1,4 @@
-"""The manifest and the closing record of a sweep: the files that say a sweep is closed.
+"""The files of a sweep: its manifest, its interrupted runs and its closing record.
 
 A sweep runs every chosen variant on every task of a frozen list, a number of times
 (repetitions). Its files live in `<state folder>/sweeps/<sweep id>/`:
@@ -7,13 +7,17 @@ A sweep runs every chosen variant on every task of a frozen list, a number of ti
   entry per task, variant and repetition, in the order they start, and everything that
   fixes them: model, effort, token cap, seed, concurrency, USD cap and cost bound. Only
   these runs count (docs/protocol.md, section 10).
+- `interrupted.json`, the runs that stopped without a final event, each with its cause. The
+  event log shows that a run stopped, but not why; the runner needs the cause to tell a
+  voided run from one that is continued (protocol, section 10).
 - `closed.json`, written once when every entry has a run that counts (protocol, section 10).
   It records the SHA-256 of the manifest file, the head of the event log (`EventLog.head`)
   and the run that counts for each entry. Only a closed sweep can be scored (protocol,
   section 9).
 
-The sweep runner (`devteam eval`, B-18) writes these files. This module holds their format
-and reads them, so that the scorer (B-17) can check that a sweep is closed. The files use
+The sweep runner (`devteam eval`, B-18) writes these files through this module; the scorer
+(B-17) and the report read them. Each file is written whole or not at all: a temporary
+file, then a rename. The manifest and the closing record are never replaced. The files use
 `\\n` line ends on every OS, so the SHA-256 of a file is the same everywhere. A damaged
 file, or one that cannot be read, is refused without quoting it, unknown keys included.
 
@@ -23,10 +27,13 @@ Requirements (docs/requirements.md): E1, E2, N5.
 """
 
 import hashlib
+import os
+import random
 import re
-from collections.abc import Mapping
+import tempfile
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Annotated, Any, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import Field, StrictInt, StrictStr, ValidationError, model_validator
 
@@ -36,6 +43,7 @@ from devteam.domain.models import FrozenModel
 
 SWEEPS_FOLDER = "sweeps"
 MANIFEST_FILE = "manifest.json"
+INTERRUPTED_FILE = "interrupted.json"
 CLOSED_FILE = "closed.json"
 # A sweep id is also a folder name and the project of its runs, so it has a fixed shape:
 # "sweep-", the UTC time it was made, and eight random hex digits.
@@ -63,8 +71,8 @@ class ManifestEntry(FrozenModel):
 EntryKey = tuple[int, str, int]
 
 
-def entry_key(entry: ManifestEntry) -> EntryKey:
-    """Return the key of an entry."""
+def entry_key(entry: "ManifestEntry | CountedRun") -> EntryKey:
+    """Return the key of an entry, or of the entry a counted run is for."""
     return (entry.task_id, entry.variant, entry.repetition)
 
 
@@ -114,6 +122,40 @@ class SweepManifest(FrozenModel):
         return self
 
 
+# Why a run stopped without a final event. The first three are the infrastructure failures
+# of docs/protocol.md, section 10. "other" is a setup problem or a bug, such as a rejected
+# key: no failure of the infrastructure and no result of the run.
+Cause = Literal["provider_outage", "docker_failure", "host_crash", "other"]
+
+
+class InterruptedRun(FrozenModel):
+    """A run of a sweep that stopped without a final event, and why."""
+
+    task_id: TaskId
+    variant: VariantName
+    repetition: Count
+    start: Count  # the start number of the run
+    run_id: StrictStr = Field(min_length=1)
+    cause: Cause
+    error: StrictStr  # the error's type and message, or what was found later
+    recorded_at: StrictStr  # UTC, ISO 8601
+
+    @property
+    def voided(self) -> bool:
+        """Say whether the run is voided: the first start, hit by an infrastructure failure.
+
+        A second start is never voided. It is resumed until it has a final event.
+        """
+        return self.start == 1 and self.cause != "other"
+
+
+class Interruptions(FrozenModel):
+    """The content of `interrupted.json`, oldest first."""
+
+    sweep_id: SweepId
+    runs: list[InterruptedRun]
+
+
 class CountedRun(FrozenModel):
     """The run that counts for one entry of the manifest."""
 
@@ -137,6 +179,29 @@ class SweepClosure(FrozenModel):
         """Say whether `runs` names one run for each entry of `manifest`, in its order."""
         keys = [(run.task_id, run.variant, run.repetition) for run in self.runs]
         return keys == [entry_key(entry) for entry in manifest.entries]
+
+
+def entry_order(
+    task_ids: Sequence[int], variants: Sequence[str], repetitions: int, seed: int
+) -> list[ManifestEntry]:
+    """Return the entries of a sweep in the order they start.
+
+    Repetition 1 of every task first, then repetition 2, and so on; within a repetition the
+    tasks keep the order of their list. The variants of each task and repetition come in a
+    random order drawn from `seed` (docs/protocol.md, section 10), so the same seed always
+    gives the same order.
+    """
+    shuffle = random.Random(seed).shuffle
+    entries = []
+    for repetition in range(1, repetitions + 1):
+        for task_id in task_ids:
+            order = list(variants)
+            shuffle(order)
+            entries += [
+                ManifestEntry(task_id=task_id, variant=variant, repetition=repetition)
+                for variant in order
+            ]
+    return entries
 
 
 def sweep_folder(state_dir: Path, sweep_id: str) -> Path:
@@ -189,6 +254,65 @@ def load_closure(state_dir: Path, sweep_id: str) -> SweepClosure | None:
     """
     found = read_closure(state_dir, sweep_id)
     return None if found is None else found[0]
+
+
+def load_interruptions(state_dir: Path, sweep_id: str) -> list[InterruptedRun]:
+    """Return the interrupted runs recorded for a sweep, oldest first; none without the file."""
+    found = _load(sweep_folder(state_dir, sweep_id) / INTERRUPTED_FILE, Interruptions)
+    if found is None:
+        return []
+    if found[0].sweep_id != sweep_id:
+        raise SweepFileError(f"{INTERRUPTED_FILE} in the folder of {sweep_id} is of another sweep")
+    return found[0].runs
+
+
+def write_manifest(state_dir: Path, manifest: SweepManifest) -> Path:
+    """Create the folder of a new sweep, write its manifest and return the manifest's path.
+
+    Raises `FileExistsError` if the folder exists already: a manifest is never replaced.
+    """
+    folder = sweep_folder(state_dir, manifest.sweep_id)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.mkdir()
+    return _write(folder / MANIFEST_FILE, manifest)
+
+
+def add_interruption(state_dir: Path, sweep_id: str, run: InterruptedRun) -> None:
+    """Add one interrupted run to the record of a sweep.
+
+    The file is read and written again, so the caller holds the sweep's lock and lets one
+    thread at a time in here.
+    """
+    runs = [*load_interruptions(state_dir, sweep_id), run]
+    path = sweep_folder(state_dir, sweep_id) / INTERRUPTED_FILE
+    _write(path, Interruptions(sweep_id=sweep_id, runs=runs))
+
+
+def write_closure(state_dir: Path, closure: SweepClosure) -> Path:
+    """Write the closing record of a sweep and return its path.
+
+    Raises `FileExistsError` if the sweep is closed already: the record is never replaced.
+    The caller holds the sweep's lock.
+    """
+    path = sweep_folder(state_dir, closure.sweep_id) / CLOSED_FILE
+    if path.exists():
+        raise FileExistsError(f"sweep {closure.sweep_id} is closed already: {path} exists")
+    return _write(path, closure)
+
+
+def _write(path: Path, model: FrozenModel) -> Path:
+    """Write a sweep file as indented JSON, whole or not at all, and return its path."""
+    handle, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as file:
+            file.write(model.model_dump_json(indent=2) + "\n")
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+    return path
 
 
 def _load[Model: FrozenModel](path: Path, model: type[Model]) -> tuple[Model, str] | None:
