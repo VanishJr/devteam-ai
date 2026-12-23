@@ -372,7 +372,7 @@ held-out.
 
 ### B-18 · Small sweep runner with cost guard · P0
 
-**Owner:** Artur · **Issue:** #18 · **PR:** #98 · **Closed:** – · **Done by:** Artur (sweep runner, sweep files, `devteam eval`; pass rate, tokens and USD per variant, `devteam report`)
+**Owner:** Artur · **Issue:** #18 · **PR:** #75, #91, #98 · **Closed:** 2026-12-23 · **Done by:** Artur (sweep runner, sweep files, `devteam eval`; pass rate, tokens and USD per variant, `devteam report`), Ivan (engine entry point, price table, start number; review fixes: stopping under the lock, cost guard and prompt version on resume, Ctrl-C kept from Docker)
 
 **Why:** the pilot and the v0.1 evidence command need to run a variant over a task list.
 
