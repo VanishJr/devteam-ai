@@ -19,6 +19,55 @@ goes into a new entry.
 
 ---
 
+## 2026-12-23: First prompt templates
+
+**Members:** Ivan Logutov wrote the templates, the tuning log and their test, updated the docs
+and made the one paid run (B-16).
+
+**Completed:**
+- `src/devteam/agents/prompts/` holds the first templates, version `v1`: `code.txt` for the code
+  call and `repair.txt` for the one repair call. With them `devteam run --task ID` and the
+  dashboard can start a `single-oneshot` run.
+- The tuning log `src/devteam/agents/prompts/TUNING.md` records `v1` as round 0.
+- `tests/unit/test_prompt_files.py` checks the templates of the repository: they load, their
+  version has an entry in the tuning log, `code` and `repair` use every placeholder they have,
+  the prompt has no gap and no heading without content when the signature, the examples and the
+  earlier answer are empty, and no template contains `assert`.
+- The docs and messages that said the templates do not exist yet are updated. A missing `VERSION`
+  file is now reported as missing, like a missing template file.
+
+**Experiments and results:**
+- No model was called while the templates were written. They are based on the text and signature
+  of dev tasks 554, 558, 564 and 566 only.
+- One paid run as evidence for the first criterion of B-16, on 2026-12-23: `devteam run --task
+  554`, the first task of `splits/dev.txt`. Run `d3edbcc6e22746abb08c74434630c399`, Claude Haiku
+  5.5 (`claude-haiku-5-5`), effort `medium`, token cap 30,000. One code call with
+  `prompt_version = v1` and no repair call: 398 input and 35 output tokens, 433 in total, about
+  0.00006 USD by the price table in `devteam.llm.pricing`. The run wrote one revision, the code
+  loaded in the sandbox (`devteam-sandbox:3@sha256:552a2a9f…`), and the run ended as
+  `ready_for_review`. The run page of the dashboard shows the revision, the model, the prompt
+  version and the tokens. The run was not scored, and the templates were not changed after it.
+
+**Design changes:**
+- `code.txt` says nothing about roles, the loop, attempts or the budget, so that all five variants
+  can share it (B-22).
+- The task comes last, after a line that names the parts that follow if there are any. The loader
+  keeps the template text around an empty value, so a heading of its own for the signature or the
+  examples would stand alone whenever the value is empty. The examples are empty for every
+  benchmark task.
+- `repair.txt` repeats the rules of `code.txt`, shows the earlier answer and the problems, and asks
+  for the answer again. It says nothing about the logic of the code, since `single-oneshot` has no
+  feedback.
+- No tuning round: the loop's templates do not exist yet, and every variant must get the same
+  number of rounds.
+
+**Obstacles and fixes:** none.
+
+**Links:** issue #16; #77 and #86 (engine, `devteam run`, agent and loader).
+
+**Next:** the pilot on the dev set (B-19). Before the `protocol-v1` tag, a separate pull request
+for the "Malformed output" bullet in `docs/protocol.md`, section 4 (refusals).
+
 ## 2026-12-23: Frozen task lists
 
 **Members:** Ivan Logutov wrote the freeze command, drew the lists and tightened the tests (B-09,
