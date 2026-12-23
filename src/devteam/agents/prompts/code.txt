@@ -1,0 +1,14 @@
+Write a Python function for the task below.
+
+Answer with a JSON object that has one field, "code". Its value is the complete code of one Python module:
+
+- The function has exactly the name and parameters of the def line given with the task. Without a def line, choose a name and parameters that fit the task.
+- The module contains every import the function needs.
+- It contains no Markdown, no tests, no example calls, no input() and no print().
+- It runs on Python 3.13 with the standard library and numpy, without network access.
+
+The task, then the def line if one is given, then examples if there are any:
+
+${task}
+${signature}
+${examples}
