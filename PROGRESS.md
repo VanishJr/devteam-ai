@@ -19,6 +19,47 @@ goes into a new entry.
 
 ---
 
+## 2026-12-23: Release v0.1
+
+**Members:** Ivan Logutov wrote `devteam demo` and prepared the release (B-21, taken over from Wai
+Yan Tun on 2026-12-23). Wai Yan had written the change log and the README part (#92, with
+corrections by Ivan). Artur Yurchenko reviewed #92 and #99 to #102.
+
+**Completed:**
+- v0.1, feasibility and baseline: version `0.1.0`, tag `v0.1`, a GitHub release and the change log.
+  It has the one-shot baseline from the benchmark data to the scores. What it contains is in
+  `CHANGELOG.md`.
+- `uv run devteam demo` runs `single-oneshot` on the first five dev tasks, scores the code on the
+  hidden tests and prints the scores (#101). This is the reproducible demonstration of v0.1.
+
+**Experiments and results:**
+- One real run of `devteam demo` on the branch of #101, before its merge, with Claude Haiku 5.5,
+  effort `medium`, the default token cap of 30,000 and templates `v1`: sweep
+  `sweep-20261223T205407Z-2bf4ade4`, 5 tasks, 1 repetition. 4 of 5 runs passed both hidden suites;
+  2,019 input and 376 output tokens, USD 0.0004. Head of the event log: seq 748,
+  `0262226f8c9880ea327fcc5c4d210f058d2622149cbc23bbf9fe326f694cfdb7`. Five tasks show that the
+  pipeline works; the measured baseline is the pilot (entry below).
+
+**Design changes:**
+- `devteam demo` starts `eval`, `score` and `report` as three processes, because a process that runs
+  agents may never load scoring code.
+- `devteam eval --limit N` takes the first N tasks of the dev list. The official lists take no
+  limit, so an official sweep always runs its whole list.
+
+**Obstacles and fixes:**
+- The release came after its date of 2026-12-22 (entry below).
+- Guarded paths need two reviews, but several changes to them have fewer on GitHub. Two are still to
+  be looked at. #100 (`docs/protocol.md`) had one approval, by Artur; Wai Yan looks at it before the
+  `protocol-v1` tag. #90 (the scorer) had none; Artur or Wai Yan looks at Ivan's commits in it
+  before the official sweep is scored.
+
+**Links:** issue #21; #92, #101 and #103 (this entry); [release
+v0.1](https://github.com/VanishJr/devteam-ai/releases/tag/v0.1).
+
+**Next:** v0.2: the loop engine and the four iterative variants (B-22), their prompts (B-23), the
+leak audit (B-29) and the public example that the team decided on. The other v0.2 items still need
+their full acceptance criteria in `docs/backlog.md`.
+
 ## 2026-12-23: One-shot pilot on the dev set
 
 **Members:** Ivan Logutov approved and ran the pilot and scored it (B-19). Ivan, Artur Yurchenko

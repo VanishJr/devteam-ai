@@ -4,7 +4,7 @@ Each release lists what it adds, by area, with the backlog items and pull reques
 details are in [PROGRESS.md](PROGRESS.md); the items and their acceptance criteria are in
 [docs/backlog.md](docs/backlog.md).
 
-## v0.1: feasibility and baseline (unreleased)
+## v0.1: feasibility and baseline (2026-12-23)
 
 v0.1 shows that the pieces of the experiment work on their own: benchmark data, an isolated
 sandbox, a hidden-test harness, a budgeted LLM gateway, a run engine with an append-only
@@ -97,8 +97,8 @@ together (B-19).
 - MIT license, issues, labels, milestones and a CODEOWNERS file that asks for a second reviewer
   on the guarded paths (B-02, #49, #64).
 
-### Still open before the tag
+### Not in this release
 
-- B-21: tag `v0.1`, the GitHub release and the release entry in `PROGRESS.md`.
-- The version is raised for the tag. It is still `0.0.0` in `pyproject.toml`, in
-  `src/devteam/__init__.py` and in `uv.lock`, which `uv lock` brings up to date.
+- The four iterative variants and their prompts (B-22, B-23), the leak audit (B-29), and approval
+  and export in the dashboard (B-28) come with v0.2. The official evaluation on the held-out tasks
+  comes with v1.0.

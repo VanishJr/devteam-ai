@@ -3,11 +3,11 @@
 Three LLM agents, a planner, a coder and a tester, will turn a short programming requirement into
 a Python function that has actually been executed and checked, not just agreed upon.
 
-> **Status (2026-12-23): v0.1 in progress.** Benchmark data, the sandbox, the hidden-test
-> harness, the budgeted LLM gateway, the run engine, the scorer, the sweep runner, the one-shot
-> agent with its prompt templates and a first dashboard page work, and the one-shot pilot on the
-> dev set has run (backlog B-19). The release itself (B-21) completes v0.1. What each release
-> contains is in [CHANGELOG.md](CHANGELOG.md); weekly progress is in [PROGRESS.md](PROGRESS.md).
+> **Status (2026-12-23): v0.1 is released.** Benchmark data, the sandbox, the hidden-test harness,
+> the budgeted LLM gateway, the run engine, the scorer, the sweep runner, the one-shot agent and a
+> first dashboard page work, and the one-shot pilot on the dev set has run. The team of three agents
+> comes with v0.2. What each release contains is in [CHANGELOG.md](CHANGELOG.md); weekly progress is
+> in [PROGRESS.md](PROGRESS.md).
 
 ## What it will do
 
