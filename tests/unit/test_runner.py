@@ -13,6 +13,7 @@ import json
 import math
 import os
 import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
 from pathlib import Path
@@ -21,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
+from devteam.agents.templates import PLACEHOLDERS, PromptTemplates
 from devteam.benchmark import public
 from devteam.config import Settings
 from devteam.domain.events import TaskSubmitted, read_event
@@ -415,7 +417,7 @@ def test_a_resumed_sweep_keeps_the_concurrency_of_its_manifest(
 ) -> None:
     start(SweepLLM(), LoadingSandbox(fail_calls=[1]))
     monkeypatch.setenv("DEVTEAM_SWEEP_CONCURRENCY", "4")
-    llm = SweepLLM()
+    llm = SweepLLM(lambda request: time.sleep(0.05))  # long enough for calls to overlap
 
     resume(llm, the_sweep(folders))
 
@@ -435,11 +437,45 @@ def test_a_failed_run_stops_the_sweep_and_leaves_it_open(folders: Folders, capsy
     assert exit_code == 1
     assert "task 12, single-oneshot, repetition 1" in message
     assert "RuntimeError: a bug in the test sandbox" in message
-    assert "a setup problem or a bug" in message
+    assert message.count("a setup problem or a bug") == 1  # reported once
     assert f"devteam eval --resume {sweep_id}" in message
     assert len(llm.calls) == 2  # no run started after the failure
     assert load_closure(folders.state, sweep_id) is None
     assert not (sweep_folder(folders.state, sweep_id) / runner.LOCK_FILE).exists()
+
+
+def test_a_run_that_could_not_start_stops_the_sweep_too(
+    folders: Folders, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    llm = SweepLLM()
+    engine = make_engine(llm)
+    real_run = engine.run_in_sweep
+
+    def broken_for_task_12(task: PublicTask, **fields) -> str:
+        if task.task_id == 12:
+            raise OSError("no space left")  # nothing is in the event log yet
+        return real_run(task, **fields)
+
+    monkeypatch.setattr(engine, "run_in_sweep", broken_for_task_12)
+
+    exit_code = runner.eval_command(
+        task_list="dev", variants=["single-oneshot"], repetitions=2, seed=7, engine=engine
+    )
+
+    assert exit_code == 1
+    assert "the run did not start: OSError: no space left" in capsys.readouterr().err
+    assert llm.calls == ["Task 11: write f."]  # nothing after task 12
+
+
+def test_an_error_with_half_a_character_is_recorded_with_its_cause(folders: Folders) -> None:
+    gone = SandboxUnavailable("the daemon said \udc80")
+
+    exit_code = start(SweepLLM(), LoadingSandbox(fail_calls=[1], error=gone))
+
+    (record,) = load_interruptions(folders.state, the_sweep(folders))
+    assert exit_code == 1
+    assert record.cause == "docker_failure"
+    assert record.error == "SandboxUnavailable: the daemon said \\udc80"
 
 
 def test_a_resumed_sweep_makes_no_second_call_for_a_finished_step(folders: Folders) -> None:
@@ -590,6 +626,22 @@ def test_a_final_first_start_does_not_count_once_a_second_start_exists(folders: 
     assert runs[2][0] in counted and runs[0][0] not in counted
 
 
+def test_of_two_final_runs_with_one_start_number_the_first_counts(folders: Folders) -> None:
+    # The runner never makes this state: the second run of task 11 is begun by hand here.
+    start(SweepLLM(), LoadingSandbox(fail_calls=[2]))  # task 11 is final, the sweep stays open
+    sweep_id = the_sweep(folders)
+    task = PublicTask.model_validate_json((folders.public / "11.json").read_text("utf-8"))
+    make_engine(SweepLLM()).run_in_sweep(
+        task, sweep_id=sweep_id, variant="single-oneshot", repetition=1
+    )
+
+    resume(SweepLLM(), sweep_id)
+
+    first, by_hand = (run_id for run_id, _ in submitted(folders, 11))
+    counted = {run.run_id for run in load_closure(folders.state, sweep_id).runs}
+    assert first in counted and by_hand not in counted
+
+
 def test_a_start_number_above_2_in_the_log_is_refused(folders: Folders, capsys) -> None:
     start(SweepLLM(), LoadingSandbox(fail_calls=[2]))
     sweep_id = the_sweep(folders)
@@ -621,9 +673,41 @@ def test_the_cost_guard_counts_a_second_budget_for_a_second_start(
     exit_code = resume(SweepLLM(), sweep_id)
 
     assert refused == 1
-    assert "could then cost up to USD 0.105" in message
+    assert "could cost up to USD 0.105: 6 entries and 1 second starts" in message
     assert llm.calls == []
     assert exit_code == 0
+
+
+def test_the_cost_guard_adds_up_the_second_starts_of_every_resume(
+    folders: Folders, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv("DEVTEAM_MAX_SWEEP_USD", "0.105")  # one second start fits, two do not
+    start(SweepLLM(), LoadingSandbox(fail_calls=[2], error=DOCKER_GONE))
+    sweep_id = the_sweep(folders)
+    # Start 2 of task 12 goes through; then task 13 is voided as well.
+    resume(SweepLLM(), sweep_id, LoadingSandbox(fail_calls=[2], error=DOCKER_GONE))
+    capsys.readouterr()
+    llm = SweepLLM()
+
+    exit_code = resume(llm, sweep_id)
+
+    assert exit_code == 1
+    assert "could cost up to USD 0.12: 6 entries and 2 second starts" in capsys.readouterr().err
+    assert llm.calls == []
+
+
+def test_a_resumed_sweep_keeps_to_a_usd_cap_that_was_lowered(
+    folders: Folders, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    start(SweepLLM(), LoadingSandbox(fail_calls=[2]))
+    monkeypatch.setenv("DEVTEAM_MAX_SWEEP_USD", "0.08")  # the six runs may cost 0.09
+    llm = SweepLLM()
+
+    exit_code = resume(llm, the_sweep(folders))
+
+    assert exit_code == 1
+    assert "more than the cap DEVTEAM_MAX_SWEEP_USD = 0.08" in capsys.readouterr().err
+    assert llm.calls == []
 
 
 def test_a_run_left_without_a_record_is_a_host_crash_and_starts_again(folders: Folders) -> None:
@@ -727,19 +811,169 @@ def test_ctrl_c_stops_the_sweep_and_leaves_it_open(
     assert not (sweep_folder(folders.state, sweep_id) / runner.LOCK_FILE).exists()
 
 
-def test_a_resumed_sweep_refuses_settings_other_than_its_manifest(
+def test_a_second_ctrl_c_keeps_the_lock_until_the_running_calls_have_ended(
+    folders: Folders, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started, go_on = threading.Event(), threading.Event()
+
+    def wait_in_the_call(request: LLMRequest) -> None:
+        started.set()
+        assert go_on.wait(10)
+
+    def first_ctrl_c(futures) -> Iterator:
+        assert started.wait(10)
+        raise KeyboardInterrupt
+
+    lock_held: list[bool] = []
+
+    class SecondCtrlC(runner.ThreadPoolExecutor):
+        def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+            if not go_on.is_set():  # the first wait: the call is still going
+                super().shutdown(wait=False, cancel_futures=cancel_futures)
+                go_on.set()
+                raise KeyboardInterrupt
+            super().shutdown(wait=wait, cancel_futures=cancel_futures)
+            lock = sweep_folder(folders.state, the_sweep(folders)) / runner.LOCK_FILE
+            lock_held.append(lock.exists())
+
+    monkeypatch.setattr(runner, "as_completed", first_ctrl_c)
+    monkeypatch.setattr(runner, "ThreadPoolExecutor", SecondCtrlC)
+    llm = SweepLLM(wait_in_the_call)
+
+    exit_code = start(llm)
+
+    assert exit_code == runner.EXIT_STOPPED_BY_USER
+    assert lock_held == [True]
+    assert llm.active == 0 and len(llm.calls) == 1
+    # The run that was going has its result, so a later resume does not start it again.
+    assert events(folders)[-1].event_type == "run_ready_for_review"
+
+
+def test_a_run_that_fails_after_ctrl_c_is_reported(
     folders: Folders, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
+    started = threading.Event()
+
+    def ctrl_c(futures) -> Iterator:
+        assert started.wait(10)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner, "as_completed", ctrl_c)
+    llm = SweepLLM(lambda request: started.set())
+
+    exit_code = start(llm, LoadingSandbox(fail_calls=[1], error=DOCKER_GONE))
+
+    message = capsys.readouterr().err
+    assert exit_code == runner.EXIT_STOPPED_BY_USER
+    assert "task 11, single-oneshot, repetition 1" in message
+    assert "the run is voided" in message
+
+
+def test_a_closed_output_pipe_stops_the_sweep_and_no_run_starts_later(
+    folders: Folders, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As in `devteam eval ... | head`: writing a progress line fails in the main thread.
+    monkeypatch.setattr(runner, "PROGRESS_EVERY", 1)
+    pipe_closed = threading.Event()
+
+    def closed_pipe(*values, **options) -> None:
+        if "runs finished" in str(values[0]):
+            pipe_closed.set()
+            raise BrokenPipeError("the reader is gone")
+
+    monkeypatch.setattr(runner, "print", closed_pipe, raising=False)
+
+    def wait_after_the_first(request: LLMRequest) -> None:
+        if len(llm.calls) > 1:  # these calls are going when the progress line fails
+            assert pipe_closed.wait(10)
+
+    llm = SweepLLM(wait_after_the_first)
+    monkeypatch.setenv("DEVTEAM_SWEEP_CONCURRENCY", "2")
+
+    exit_code = start(llm)
+
+    calls_at_the_end = len(llm.calls)
+    workers = [thread for thread in threading.enumerate() if "ThreadPoolExecutor" in thread.name]
+    assert exit_code == 1
+    assert workers == []  # nothing goes on without the lock
+    assert calls_at_the_end < 6
+    assert load_closure(folders.state, the_sweep(folders)) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "words"),
+    [
+        ("DEVTEAM_TOKEN_CAP_PER_RUN", "10000", "is 10000, the manifest has 30000"),
+        ("DEVTEAM_MODEL", "claude-sonnet-5-5", "is 'claude-sonnet-5-5', the manifest has"),
+        ("DEVTEAM_EFFORT", "low", "is 'low', the manifest has 'medium'"),
+    ],
+)
+def test_a_resumed_sweep_refuses_settings_other_than_its_manifest(
+    folders: Folders, monkeypatch: pytest.MonkeyPatch, capsys, name: str, value: str, words: str
+) -> None:
     start(SweepLLM(), LoadingSandbox(fail_calls=[1]))
-    monkeypatch.setenv("DEVTEAM_TOKEN_CAP_PER_RUN", "10000")
+    monkeypatch.setenv("DEVTEAM_MAX_SWEEP_USD", "1000")  # so that the cost guard lets it pass
+    monkeypatch.setenv(name, value)
     llm = SweepLLM()
 
     exit_code = resume(llm, the_sweep(folders))
 
     message = capsys.readouterr().err
     assert exit_code == 1
-    assert "DEVTEAM_TOKEN_CAP_PER_RUN is 10000, the manifest has 30000" in message
+    assert f"{name} {words}" in message
     assert llm.calls == []
+
+
+@pytest.mark.parametrize(("version", "expected"), [("test-stub", 0), ("v2", 1)])
+def test_a_sweep_is_not_resumed_with_templates_of_another_version(
+    folders: Folders, monkeypatch: pytest.MonkeyPatch, capsys, version: str, expected: int
+) -> None:
+    start(SweepLLM(), LoadingSandbox(fail_calls=[2]))  # two calls with version "test-stub"
+    llm = SweepLLM()
+    texts = dict.fromkeys(PLACEHOLDERS, "${task}")
+    monkeypatch.setattr(runner, "load_templates", lambda: PromptTemplates(version, texts))
+    monkeypatch.setattr(runner, "build_engine", lambda settings: make_engine(llm))
+    monkeypatch.setattr(runner.DockerSandbox, "image_ref", lambda self: "fake")
+
+    exit_code = runner.eval_command(resume=the_sweep(folders))
+
+    message = capsys.readouterr().err
+    assert exit_code == expected
+    if expected:
+        assert "have version 'v2'" in message and "calls with 'test-stub'" in message
+        assert llm.calls == []
+
+
+def test_a_sweep_with_nothing_left_to_run_is_closed_whatever_cap_and_templates_say(
+    folders: Folders, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Nothing is spent and no prompt is sent any more, so neither check may block closing.
+    start(SweepLLM())
+    sweep_id = the_sweep(folders)
+    (sweep_folder(folders.state, sweep_id) / CLOSED_FILE).unlink()  # as if it died just before
+    llm = SweepLLM()
+    texts = dict.fromkeys(PLACEHOLDERS, "${task}")
+    monkeypatch.setattr(runner, "load_templates", lambda: PromptTemplates("v2", texts))
+    monkeypatch.setattr(runner, "build_engine", lambda settings: make_engine(llm))
+    monkeypatch.setattr(runner.DockerSandbox, "image_ref", lambda self: "fake")
+    monkeypatch.setenv("DEVTEAM_MAX_SWEEP_USD", "0.01")
+
+    exit_code = runner.eval_command(resume=sweep_id)
+
+    assert exit_code == 0
+    assert load_closure(folders.state, sweep_id) is not None
+    assert llm.calls == []
+
+
+def test_a_per_role_model_is_refused(folders: Folders, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("DEVTEAM_MODEL_CODER", "claude-sonnet-5-5")
+    llm = SweepLLM()
+
+    exit_code = start(llm)
+
+    assert exit_code == 1
+    assert "one model for every role" in capsys.readouterr().err
+    assert llm.calls == [] and not (folders.state / "sweeps").exists()
 
 
 def test_resume_takes_no_other_option(folders: Folders, capsys) -> None:
