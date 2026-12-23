@@ -77,8 +77,9 @@ commits them to `splits/` (backlog B-09); do not draw your own there. Until that
 `main`, `devteam run` refuses every task.
 
 Optional, to repeat the draw as a check: `uv run devteam preflight` (it needs the sandbox image
-above), then `uv run devteam data freeze --folder "$(mktemp -d)"`, which writes into a temporary
-folder, not into `splits/`. See [splits/README.md](splits/README.md).
+above), then `uv run devteam data freeze --folder <DIR>` with any empty folder outside the
+repository as `<DIR>`. It writes into that folder, not into `splits/`. See
+[splits/README.md](splits/README.md).
 
 Start the dashboard and open http://127.0.0.1:8000. It lists the runs; its form starts a
 `single-oneshot` run on a task you type in, and each run has a page with the code, where it came
