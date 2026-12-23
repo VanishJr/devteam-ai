@@ -20,9 +20,10 @@ status lives in GitHub issues and in the header line of each backlog item, not h
 | 2026-12-04 | All three members have access to the repository. No backlog item is started. This plan is added. |
 | 2026-12-14 | The repository is public. GitHub enforces the rules for `main` (section 7). |
 
-v0.1 is due on **2026-12-22**. The first date, 2026-12-13, was missed: B-07 to B-09 and the items
-that depend on them were still open. The dates of v0.2 and v1.0 have not changed. The three areas
-run in parallel from day one. Parallel work only fits together if the interfaces are fixed first:
+v0.1 is due on **2026-12-23**. Two earlier dates were missed. On 2026-12-13, B-07 to B-09 and the
+items that depend on them were still open; on 2026-12-22, B-09, B-16 to B-19, B-21 and the last
+criterion of B-01 were still open. The dates of v0.2 and v1.0 have not changed. The three areas run
+in parallel from day one. Parallel work only fits together if the interfaces are fixed first:
 section 4 fixes them, and the first pull request (step 0) puts them into code.
 
 ## 2. Owners
@@ -62,7 +63,7 @@ Dates are the latest day a pull request should be open. Arrows are hard dependen
 | Dec 19 | | B-08 reference check → **B-09 freeze** | Wire B-20 to the real engine |
 | Dec 20 | B-16 prompt templates (only after B-09) | B-17 scorer, B-18 sweep runner | B-20 finished |
 | Dec 21 | B-19 pilot (paid, needs a member's OK) | Support pilot scoring | Release notes and README for B-21 |
-| Dec 22 | Tag `v0.1` | | B-21 release checklist |
+| Dec 23 | Tag `v0.1` | | B-21 release checklist |
 
 Gates that may not be skipped:
 
