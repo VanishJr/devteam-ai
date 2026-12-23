@@ -14,7 +14,8 @@ import math
 import os
 import shutil
 import subprocess
-from collections.abc import Sequence
+import uuid
+from collections.abc import Iterator, Sequence
 from contextlib import closing
 from pathlib import Path
 
@@ -42,7 +43,7 @@ from devteam.orchestrator.engine import Engine
 from devteam.orchestrator.launch import database_path
 from devteam.orchestrator.roles import ModelCall
 from devteam.sandbox.base import SandboxLimits
-from devteam.sandbox.docker_runner import DEFAULT_IMAGE, IMAGE_DIR
+from devteam.sandbox.docker_runner import DEFAULT_IMAGE, IMAGE_DIR, DockerSandbox
 from devteam.scoring import hidden_store, scorer
 from devteam.scoring.hidden_store import HiddenRecord
 from devteam.scoring.scores import finished_passes, open_scores, read_pass, scores_path
@@ -129,21 +130,36 @@ def docker_is_running() -> bool:
 
 
 @pytest.fixture(scope="module")
-def image() -> None:
-    """Build the sandbox image from the Dockerfile (cached after the first build)."""
+def image() -> Iterator[str]:
+    """Build the sandbox image from the Dockerfile (cached after the first build).
+
+    It is built under a tag of its own, not DEFAULT_IMAGE: a test run then does not move the
+    tag that a running sweep, preflight, scoring pass or dashboard reads, and a build of
+    DEFAULT_IMAGE elsewhere cannot remove the image that this test runs.
+    """
     if not docker_is_running():
         pytest.skip("no Docker daemon is running")
+    own_tag = f"{DEFAULT_IMAGE}-test-{uuid.uuid4().hex[:12]}"
     build = subprocess.run(  # noqa: S603
-        ["docker", "build", "--tag", DEFAULT_IMAGE, str(IMAGE_DIR)],  # noqa: S607
+        ["docker", "build", "--provenance=false", "--tag", own_tag, str(IMAGE_DIR)],  # noqa: S607
         capture_output=True,
         text=True,
         check=False,
     )
     assert build.returncode == 0, build.stderr[-3000:]
+    yield own_tag
+    removal = subprocess.run(  # noqa: S603
+        ["docker", "image", "rm", own_tag],  # noqa: S607
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
+    )
+    assert removal.returncode == 0, removal.stderr
 
 
 @pytest.fixture
-def sweep_id(image, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+def sweep_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     """A closed sweep over tasks 31 to 33, one variant, one repetition."""
     monkeypatch.setitem(Settings.model_config, "env_file", None)
     monkeypatch.setitem(hidden_store.HiddenDataSettings.model_config, "env_file", None)
@@ -224,18 +240,24 @@ def sweep_id(image, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     return SWEEP_ID
 
 
-def test_a_closed_sweep_is_scored_in_docker_the_same_way_twice(sweep_id: str) -> None:
-    assert scorer.score_command(sweep=sweep_id) == 0
-    assert scorer.score_command(sweep=sweep_id) == 0
+def score(sweep_id: str, image: str) -> int:
+    """Run the command as it is, with a new Docker sandbox on the image of this test."""
+    sandbox = DockerSandbox(image=image)
+    return scorer.score_command(sweep=sweep_id, sandbox=sandbox, image_check=sandbox.image_ref)
+
+
+def test_a_closed_sweep_is_scored_in_docker_the_same_way_twice(image: str, sweep_id: str) -> None:
+    assert score(sweep_id, image) == 0
+    assert score(sweep_id, image) == 0
 
     with closing(open_scores(scores_path(Settings()))) as conn:
         first, second = (
             read_pass(conn, number) for number in finished_passes(conn, "sweep", sweep_id)
         )
-        image = conn.execute("SELECT image FROM passes WHERE pass_id = 1").fetchone()[0]
+        recorded = conn.execute("SELECT image FROM passes WHERE pass_id = 1").fetchone()[0]
     by_task = {(row.revision.task_id, row.suite): row for row in first}
     assert first == second
-    assert image.startswith(f"{DEFAULT_IMAGE}@sha256:")
+    assert recorded.startswith(f"{image}@sha256:")
     assert by_task[(31, "asserts")].passed and by_task[(31, "plus")].passed
     assert by_task[(31, "plus")].final_line_seen is True
     assert by_task[(32, "asserts")].outcomes == ["pass", "fail", "fail"]
