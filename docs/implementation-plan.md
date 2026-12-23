@@ -20,11 +20,11 @@ status lives in GitHub issues and in the header line of each backlog item, not h
 | 2026-12-04 | All three members have access to the repository. No backlog item is started. This plan is added. |
 | 2026-12-14 | The repository is public. GitHub enforces the rules for `main` (section 7). |
 
-v0.1 is due on **2026-12-23**. Two earlier dates were missed. On 2026-12-13, B-07 to B-09 and the
-items that depend on them were still open; on 2026-12-22, B-09, B-16 to B-19, B-21 and the last
-criterion of B-01 were still open. The dates of v0.2 and v1.0 have not changed. The three areas run
-in parallel from day one. Parallel work only fits together if the interfaces are fixed first:
-section 4 fixes them, and the first pull request (step 0) puts them into code.
+v0.1 was released on **2026-12-23**, after two earlier dates were missed. On 2026-12-13, B-07 to
+B-09 and the items that depend on them were still open; on 2026-12-22, B-09, B-16 to B-19, B-21 and
+the last criterion of B-01 were still open. The dates of v0.2 and v1.0 have not changed. The three
+areas run in parallel from day one. Parallel work only fits together if the interfaces are fixed
+first: section 4 fixes them, and the first pull request (step 0) puts them into code.
 
 ## 2. Owners
 
