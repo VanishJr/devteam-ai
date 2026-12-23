@@ -95,9 +95,20 @@ Run the one-shot agent on one dev task from the command line (a task ID from `sp
 uv run devteam run --task <ID>
 ```
 
-Both start runs only with an API key in `.env`; without one, the dashboard still opens and says
-why no run can start. The one command that runs the one-shot baseline on five dev tasks and
-prints the scores is added here with B-21.
+Run the one-shot baseline on the first five dev tasks, score the code on the hidden tests and
+print the scores, with one command:
+
+```bash
+uv run devteam demo
+```
+
+It needs the sandbox image, the benchmark data and an API key, and it makes paid model calls: five
+runs with Claude Haiku 5.5, at most USD 0.08 with the default settings. It runs `devteam eval`,
+`devteam score` and `devteam report` one after the other. The last lines show how many of the five
+runs passed both hidden suites, with tokens and cost.
+
+These commands start runs only with an API key in `.env`; without one, the dashboard still opens
+and says why no run can start.
 
 ## Documentation
 

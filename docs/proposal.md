@@ -732,7 +732,7 @@ These are the decisions that shape the project, each with its reason. The full l
 | Attempt | In the product, one run in the history of a task. A retry creates a new attempt |
 | Checkpoint | A position in a run's event log from which the run can be resumed or a new attempt started |
 | Repetition | One pass of every variant over every task in a list |
-| Sweep | All repetitions of every variant over one task list. The official sweep is 1,500 runs |
+| Sweep | All repetitions of every variant over one task list, or over the first tasks of the dev list. The official sweep is 1,500 runs |
 | Held-out, dev, extension | The three frozen task lists (section 5) |
 | Hidden tests | The benchmark's tests for a task. Agents never see them; only the scorer runs them |
 | Handoff | A validated, structured object that one role passes to another |

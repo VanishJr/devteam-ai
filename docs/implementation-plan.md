@@ -41,9 +41,9 @@ GitHub issue.
 
 | Member | v0.1 items |
 |---|---|
-| Ivan | step 0 (contracts), B-01, B-03, B-10, B-11, B-12, B-13, B-14, B-15, B-16, B-19 |
+| Ivan | step 0 (contracts), B-01, B-03, B-10, B-11, B-12, B-13, B-14, B-15, B-16, B-19, B-21 (from 2026-12-23) |
 | Artur | B-05, B-06, B-07, B-08, B-09, B-17, B-18 |
-| Wai Yan | B-02, B-04, B-20, B-21 |
+| Wai Yan | B-02, B-04, B-20, B-21 (change log and README, #92) |
 
 B-04 lies in Artur's area but has no dependency on anything else, so Wai Yan can start it at once.
 Artur reviews it.
@@ -265,7 +265,8 @@ side (AGENTS.md rule 1).
 
 Step 0 turns `devteam.cli` into an `argparse` program with one function per subcommand. To add a
 subcommand you add one function and one registration line; the function imports what it needs
-inside its body, so `run`, `eval` and `serve` never load scoring code.
+inside its body, so `run`, `eval` and `serve` never load scoring code. `demo` needs both sides, so
+it starts `eval`, `score` and `report` as separate processes and imports neither.
 
 ## 5. Step 0: the contracts pull request
 
