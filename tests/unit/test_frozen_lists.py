@@ -5,12 +5,14 @@ The lists are sampled once and never changed (AGENTS.md rule 7). The freeze (bac
 
     cd splits && shasum -a 256 heldout_100.txt dev.txt extension.txt
 
-prints, and they are committed in one commit.
+prints. All four files were committed in one commit.
 
-This test runs with every `uv run pytest`, locally and in CI. Before the freeze there are
-no lists and no record, and it passes. Afterwards it fails if a list changed, if a list or
-the record is missing, if the record names another file or a list twice, or if a line of
-the record is not a hash and a file name. Blank lines in the record are skipped.
+This test runs with every `uv run pytest`, locally and in CI. It fails if a list changed, if
+a list or the record is missing, if the record names another file or a list twice, or if a
+line of the record is not a hash and a file name. Blank lines in the record are skipped.
+
+The record of the real lists is also written down here, in FROZEN_RECORD. Without it, a list
+changed together with its line in SHA256SUMS would pass. FROZEN_RECORD never changes.
 
 The hashes are taken over the bytes, so a list checked out with Windows line ends would
 fail. `.gitattributes` keeps Unix line ends in splits/, and a test here checks that it does.
@@ -29,16 +31,19 @@ import pytest
 SPLITS = Path(__file__).resolve().parents[2] / "splits"
 LIST_NAMES = ("heldout_100.txt", "dev.txt", "extension.txt")
 RECORD_NAME = "SHA256SUMS"
+# splits/SHA256SUMS as the freeze wrote it, byte for byte (backlog B-09).
+FROZEN_RECORD = (
+    b"5344eabdc713dc3e55465e71cf7b608744d4f8b6c3b86d93fe58cae75c11f473  heldout_100.txt\n"
+    b"cc54be746b115fdc75e9a099a9a2520030c889a2e53805e27fdc15699d009be7  dev.txt\n"
+    b"6a77dbf4e13f51525e276203cc98602c2d28f451f50a6bca9890e134d3ff7f35  extension.txt\n"
+)
 
 
 def frozen_list_problems(folder: Path) -> list[str]:
     """Return what is wrong with the lists in `folder`; an empty list means all is well."""
     record = folder / RECORD_NAME
-    present = [name for name in LIST_NAMES if (folder / name).exists()]
-    if not present and not record.exists():
-        return []  # not frozen yet
     if not record.exists():
-        return [f"{', '.join(present)} exist but {RECORD_NAME} is missing"]
+        return [f"{RECORD_NAME} is missing"]
 
     problems = []
     recorded = {}
@@ -84,10 +89,14 @@ def test_the_lists_in_the_repository_match_their_recorded_hashes() -> None:
     assert frozen_list_problems(SPLITS) == []
 
 
-def test_a_folder_without_lists_is_not_frozen_yet(tmp_path: Path) -> None:
+def test_the_record_in_the_repository_is_the_one_of_the_freeze() -> None:
+    assert (SPLITS / RECORD_NAME).read_bytes() == FROZEN_RECORD
+
+
+def test_a_folder_without_the_four_files_is_reported(tmp_path: Path) -> None:
     (tmp_path / "README.md").write_text("# Frozen task lists\n")
 
-    assert frozen_list_problems(tmp_path) == []
+    assert frozen_list_problems(tmp_path) == ["SHA256SUMS is missing"]
 
 
 def test_untouched_frozen_lists_pass(tmp_path: Path) -> None:
@@ -108,9 +117,7 @@ def test_lists_without_a_record_are_reported(tmp_path: Path) -> None:
     write_frozen_lists(tmp_path)
     (tmp_path / RECORD_NAME).unlink()
 
-    assert frozen_list_problems(tmp_path) == [
-        "heldout_100.txt, dev.txt, extension.txt exist but SHA256SUMS is missing"
-    ]
+    assert frozen_list_problems(tmp_path) == ["SHA256SUMS is missing"]
 
 
 def test_a_deleted_list_is_reported(tmp_path: Path) -> None:

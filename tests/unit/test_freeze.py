@@ -473,11 +473,8 @@ def test_a_file_that_appears_while_writing_is_kept_and_nothing_else_is_written(
 
 
 def test_the_frozen_lists_are_the_draw_of_their_own_ids() -> None:
-    # Before the freeze there is nothing to check; test_frozen_lists.py checks that the
-    # four files come together. After it, the eligible IDs outside 1 to 10 are exactly the
-    # IDs of the three lists, so anyone can redo the draw without the check result.
-    if not freeze.existing_files(freeze.SPLITS_DIR):
-        return
+    # The eligible IDs outside 1 to 10 are exactly the IDs of the three lists, so anyone can
+    # redo the draw without the check result. A missing list fails here too.
     task_ids = [
         task_id
         for name in ("heldout_100", "dev", "extension")
