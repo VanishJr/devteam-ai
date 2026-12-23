@@ -60,7 +60,7 @@ completes the release.
 - `devteam run --task ID` runs `single-oneshot` on one dev task (B-16, #77; dev tasks only,
   #86).
 - The first prompt templates, version `v1`: the code call and the repair call of
-  `single-oneshot`, with the tuning log `src/devteam/agents/prompts/TUNING.md` (B-16).
+  `single-oneshot`, with the tuning log `src/devteam/agents/prompts/TUNING.md` (B-16, #99).
 - Groundwork for the sweep runner: the engine can run a task inside a sweep and start a voided
   run again under a new start number, and `devteam.llm.pricing` holds the one price table
   (B-18 in part, #75, #91).

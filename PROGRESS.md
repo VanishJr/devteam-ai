@@ -63,7 +63,8 @@ and made the one paid run (B-16).
 
 **Obstacles and fixes:** none.
 
-**Links:** issue #16; #77 and #86 (engine, `devteam run`, agent and loader).
+**Links:** issue #16; #77 and #86 (engine, `devteam run`, agent and loader); #99 (the templates
+and this entry).
 
 **Next:** the pilot on the dev set (B-19). Before the `protocol-v1` tag, a separate pull request
 for the "Malformed output" bullet in `docs/protocol.md`, section 4 (refusals).

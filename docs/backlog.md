@@ -340,7 +340,7 @@ held-out.
 
 ### B-16 · The `single-oneshot` variant · P0
 
-**Owner:** unassigned · **Issue:** #16 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Ivan · **Issue:** #16 · **PR:** #77, #86, #99 · **Closed:** 2026-12-23 · **Done by:** Ivan (engine from the settings, `devteam run`, single agent and template loader; dev tasks only; prompt templates `v1`, tuning log and their test; the evidence run on dev task 554)
 
 **Why:** the floor every other variant is compared with, and the first end-to-end run.
 
