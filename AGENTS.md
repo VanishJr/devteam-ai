@@ -21,7 +21,7 @@ University team project: Deep Learning / Generative AI (DSC120C), group GenAI_DS
 hidden-test harness, the reference check, the frozen task lists, the scorer, the sweep runner, a
 first sweep report, a first dashboard page and the prompt templates of `single-oneshot` are on
 `main`. The rest of the evaluation is still missing: the other metrics, the evaluation report and
-the leak audit. Work toward v0.1 (2026-12-22) follows `docs/implementation-plan.md`.
+the leak audit. Work toward v0.1 (2026-12-23) follows `docs/implementation-plan.md`.
 
 | Read this | For |
 |---|---|
