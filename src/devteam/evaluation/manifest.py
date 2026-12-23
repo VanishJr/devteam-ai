@@ -7,9 +7,10 @@ A sweep runs every chosen variant on every task of a frozen list, a number of ti
   entry per task, variant and repetition, in the order they start, and everything that
   fixes them: model, effort, token cap, seed, concurrency, USD cap and cost bound. Only
   these runs count (docs/protocol.md, section 10).
-- `closed.json`, written once when every entry has a final run. It records the SHA-256 of
-  the manifest file, the head of the event log (`EventLog.head`) and the run that counts for
-  each entry. Only a closed sweep can be scored (protocol, section 9).
+- `closed.json`, written once when every entry has a run that counts (protocol, section 10).
+  It records the SHA-256 of the manifest file, the head of the event log (`EventLog.head`)
+  and the run that counts for each entry. Only a closed sweep can be scored (protocol,
+  section 9).
 
 The sweep runner (`devteam eval`, B-18) writes these files. This module holds their format
 and reads them, so that the scorer (B-17) can check that a sweep is closed. The files use
@@ -123,7 +124,7 @@ class CountedRun(FrozenModel):
 
 
 class SweepClosure(FrozenModel):
-    """The record that closes a sweep: every entry has its final run."""
+    """The record that closes a sweep: every entry has a run that counts."""
 
     sweep_id: SweepId
     manifest_sha256: Sha256
