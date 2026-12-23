@@ -10,13 +10,13 @@ from devteam import cli
 SUBCOMMANDS = [
     (["serve"], cli.cmd_serve, "B-20"),
     (["run", "--task", "17"], cli.cmd_run, "B-16"),
-    (["eval"], cli.cmd_eval, "B-18"),
+    (["eval", "--resume", "sweep-20261221T153000Z-1a2b3c4d"], cli.cmd_eval, "B-18"),
     (["data", "fetch"], cli.cmd_data_fetch, "B-04"),
     (["data", "split"], cli.cmd_data_split, "B-05"),
     (["data", "freeze"], cli.cmd_data_freeze, "B-09"),
     (["preflight"], cli.cmd_preflight, "B-08"),
     (["score", "--sweep", "sweep-20261221T153000Z-1a2b3c4d"], cli.cmd_score, "B-17"),
-    (["report"], cli.cmd_report, "B-18"),
+    (["report", "--sweep", "sweep-20261221T153000Z-1a2b3c4d"], cli.cmd_report, "B-18"),
 ]
 
 
@@ -28,7 +28,7 @@ def test_each_subcommand_has_its_own_function(argv, function, backlog_item) -> N
 
 
 # Subcommands whose backlog item has landed are no longer stubs.
-IMPLEMENTED = {"B-04", "B-05", "B-08", "B-09", "B-16", "B-17", "B-20"}
+IMPLEMENTED = {"B-04", "B-05", "B-08", "B-09", "B-16", "B-17", "B-18", "B-20"}
 STUBS = [command for command in SUBCOMMANDS if command[2] not in IMPLEMENTED]
 
 
@@ -119,3 +119,67 @@ def test_devteam_run_loads_its_logic_and_no_scoring_module() -> None:
     )
 
     assert result.stdout.strip() == "True []"
+
+
+SWEEP_ID = "sweep-20261221T153000Z-1a2b3c4d"
+
+
+def test_eval_takes_a_new_sweep_or_a_sweep_to_resume() -> None:
+    parse = cli.build_parser().parse_args
+    new = parse(
+        ["eval", "--list", "dev", "--variants", "single-oneshot", "--repetitions", "3"]
+        + ["--seed", "7"]
+    )
+    resumed = parse(["eval", "--resume", SWEEP_ID])
+
+    assert (new.list, new.variants, new.repetitions, new.seed, new.official, new.resume) == (
+        "dev",
+        ["single-oneshot"],
+        3,
+        7,
+        False,
+        None,
+    )
+    assert (resumed.list, resumed.variants, resumed.repetitions, resumed.resume) == (
+        None,
+        None,
+        None,
+        SWEEP_ID,
+    )
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["eval"],
+        ["eval", "--list", "dev", "--resume", SWEEP_ID],
+        ["eval", "--list", "no-such-list"],
+        ["eval", "--list", "dev", "--repetitions", "0"],
+        ["eval", "--list", "dev", "--seed", "-1"],
+    ],
+)
+def test_eval_without_a_list_or_with_bad_options_is_a_usage_error(argv, capsys) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+
+    assert exit_info.value.code == 2
+    assert "usage: devteam eval" in capsys.readouterr().err
+
+
+def test_devteam_eval_loads_its_logic_and_no_scoring_module() -> None:
+    # A fresh interpreter. The sweep id is refused before any task or provider is touched,
+    # but only after `cmd_eval` has imported the module with the sweep logic.
+    script = (
+        "import sys\n"
+        "import devteam.cli\n"
+        "from devteam.orchestrator.scoring_guard import scoring_modules_in\n"
+        "devteam.cli.main(['eval', '--resume', 'not-a-sweep'])\n"
+        "print('devteam.evaluation.runner' in sys.modules, scoring_modules_in(sys.modules))\n"
+    )
+
+    result = subprocess.run(  # noqa: S603 - our own code, not model-written code
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
+
+    assert result.stdout.strip() == "True []"
+    assert "is not a sweep id" in result.stderr

@@ -53,7 +53,16 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_eval(args: argparse.Namespace) -> int:
     """Run a sweep: variants over a task list for a number of repetitions."""
-    return _not_implemented("eval", "B-18")
+    from devteam.evaluation.runner import eval_command
+
+    return eval_command(
+        task_list=args.list,
+        variants=args.variants,
+        repetitions=args.repetitions,
+        seed=args.seed,
+        official=args.official,
+        resume=args.resume,
+    )
 
 
 def cmd_data_fetch(args: argparse.Namespace) -> int:
@@ -93,7 +102,9 @@ def cmd_score(args: argparse.Namespace) -> int:
 
 def cmd_report(args: argparse.Namespace) -> int:
     """Print pass rate, tokens and USD per variant for a scored sweep."""
-    return _not_implemented("report", "B-18")
+    from devteam.evaluation.report import report_command
+
+    return report_command(sweep=args.sweep)
 
 
 def _positive_int(text: str) -> int:
@@ -104,6 +115,17 @@ def _positive_int(text: str) -> int:
         raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
     if value < 1:
         raise argparse.ArgumentTypeError(f"must be 1 or more, got {value}")
+    return value
+
+
+def _non_negative_int(text: str) -> int:
+    """Parse a whole number from 0 up, for options such as `--seed`."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"must be 0 or more, got {value}")
     return value
 
 
@@ -135,7 +157,33 @@ def build_parser() -> argparse.ArgumentParser:
     run = _register(commands, "run", cmd_run, "run one variant on one task")
     run.add_argument("--task", type=int, required=True, help="ID of a public benchmark task")
     run.add_argument("--variant", default="single-oneshot", help="default: single-oneshot")
-    _register(commands, "eval", cmd_eval, "run a sweep over a task list")
+    sweep = _register(commands, "eval", cmd_eval, "run a sweep over a task list")
+    start_or_resume = sweep.add_mutually_exclusive_group(required=True)
+    start_or_resume.add_argument(
+        "--list",
+        choices=["dev", "heldout_100", "extension"],
+        help="start a new sweep over this frozen list in splits/",
+    )
+    start_or_resume.add_argument(
+        "--resume", metavar="SWEEP_ID", help="continue an open sweep with its own manifest"
+    )
+    sweep.add_argument(
+        "--variants", nargs="+", default=None, metavar="VARIANT", help="variants of a new sweep"
+    )
+    sweep.add_argument(
+        "--repetitions", type=_positive_int, default=None, help="repetitions of a new sweep"
+    )
+    sweep.add_argument(
+        "--seed",
+        type=_non_negative_int,
+        default=None,
+        help="seed of the run order of a new sweep (default: drawn at random and recorded)",
+    )
+    sweep.add_argument(
+        "--official",
+        action="store_true",
+        help="needed for heldout_100 and extension: their runs cannot be undone",
+    )
 
     data = commands.add_parser("data", help="fetch, split and freeze benchmark data")
     data_commands = data.add_subparsers(metavar="COMMAND", required=True)
@@ -181,7 +229,8 @@ def build_parser() -> argparse.ArgumentParser:
     sweep_or_run = score.add_mutually_exclusive_group(required=True)
     sweep_or_run.add_argument("--sweep", metavar="SWEEP_ID", help="score a closed sweep")
     sweep_or_run.add_argument("--run", metavar="RUN_ID", help="score one finished benchmark run")
-    _register(commands, "report", cmd_report, "print the metrics of a scored sweep")
+    report = _register(commands, "report", cmd_report, "print the metrics of a scored sweep")
+    report.add_argument("--sweep", metavar="SWEEP_ID", required=True, help="a scored sweep")
     return parser
 
 
