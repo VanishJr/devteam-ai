@@ -298,7 +298,7 @@ def _check_closed(
     if closure_file is None:
         raise ScoringRefusedError(
             f"sweep {sweep_id} is not closed. Only a closed sweep can be scored: the sweep "
-            "runner closes a sweep when every run in its manifest is final"
+            "runner closes a sweep when every entry of its manifest has a run that counts"
         )
     closure, closure_hash = closure_file
     if closure.manifest_sha256 != manifest_hash:
