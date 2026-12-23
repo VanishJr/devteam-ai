@@ -26,10 +26,12 @@ spent the same number of tokens?
 - **Pool:** the 378 MBPP+ tasks at a pinned revision. All of them are also in MBPP-sanitized. Of
   the 378, 224 lie in the test range, 147 in the train and validation ranges, and 7 are MBPP's
   few-shot examples (IDs 1 to 10), which we do not use.
-- **Eligible** means that the function signature could be extracted and that the MBPP+ reference
+- **Eligible** means that the function signature could be extracted, that the MBPP+ reference
   solution passes both hidden suites in our own sandbox in 3 of 3 runs, each within one third of
-  the scoring time limit. This check runs before sampling, so no task is excluded after results
-  are seen.
+  the scoring time limit, and that a function that only returns `None` fails both suites. If such
+  a function passes a suite, the suite cannot tell right from wrong code; tasks 737, 787 and 794
+  are excluded for this reason. This check runs before sampling, so no task is excluded after
+  results are seen.
 - **Sampling:** once, with a fixed seed. The three ID lists are committed together, before any
   prompt exists. The freeze command refuses to overwrite them and CI checks their hashes.
 - **What agents see:** the task text, the function name and the parameter names with their default

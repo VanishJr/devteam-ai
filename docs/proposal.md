@@ -115,7 +115,9 @@ of the repository.
   range, 147 in the train and validation ranges and 7 are few-shot examples.
 - **Eligibility.** Before sampling, we run the reference solution of every pool task against both
   hidden suites in our own sandbox. A task whose reference fails, or runs close to the time limit,
-  is excluded. This avoids excluding tasks after results are known.
+  is excluded. A task is also excluded if a function that only returns `None` passes one of its
+  suites, because that suite cannot tell right from wrong code. This avoids excluding tasks after
+  results are known.
 - **Held-out set:** 100 eligible tasks sampled once with a fixed seed from the test range.
 - **Dev set:** 30 eligible tasks from the train and validation ranges, used for prompt
   development, the pilot and the dress rehearsal.
