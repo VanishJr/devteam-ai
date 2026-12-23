@@ -1,6 +1,6 @@
 [project]
 name = "devteam-ai"
-version = "0.0.0"
+version = "0.1.0"
 description = "Planner, coder and tester agents with sandboxed execution and a budget-matched evaluation on MBPP."
 readme = "README.md"
 requires-python = ">=3.13"
