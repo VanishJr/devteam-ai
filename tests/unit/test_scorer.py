@@ -750,22 +750,56 @@ def test_a_report_from_another_image_stops_the_pass(world: World, capsys) -> Non
     assert complete == []
 
 
-def test_a_tag_rebuilt_during_the_pass_stops_it(world: World, capsys) -> None:
-    # Every report names the image of the start, as the real sandbox does: it keeps the
-    # image it looked up first. Only asking Docker again at the end shows the rebuild.
+def test_another_image_for_a_later_revision_stops_the_pass(world: World, capsys) -> None:
+    # Two executions per revision, so calls 3 and 4 are the second one. It is neither the
+    # first nor the last revision: every revision must be compared.
     sweep_id = make_sweep(world)
-    answers = iter([IMAGE, "devteam-sandbox:3@sha256:rebuilt"])
 
-    exit_code = scorer.score_command(
-        sweep=sweep_id, sandbox=JudgingSandbox(), image_check=lambda: next(answers)
-    )
+    class OtherImageOnce(JudgingSandbox):
+        def execute(
+            self, code: str, tests: Sequence[TestCase], limits: SandboxLimits
+        ) -> ExecutionReport:
+            report = super().execute(code, tests, limits)
+            if len(self.calls) in (3, 4):
+                return report.model_copy(update={"image": "devteam-sandbox:3@sha256:other"})
+            return report
+
+    exit_code = score(OtherImageOnce(), sweep=sweep_id)
 
     with closing(scores_db()) as conn:
         complete = finished_passes(conn, "sweep", sweep_id)
-    message = capsys.readouterr().err
     assert exit_code == 1
-    assert f"{IMAGE} became devteam-sandbox:3@sha256:rebuilt" in message
+    assert f"{IMAGE} became devteam-sandbox:3@sha256:other" in capsys.readouterr().err
     assert complete == []
+
+
+def test_the_sandbox_that_scores_is_asked_for_its_image_once_before_it_runs(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `DockerSandbox.image_ref` pins the image of the sandbox it is called on, so asking another
+    # sandbox could record another image than the one that runs. It is asked first, so that a
+    # stopped Docker or a missing image is refused before a pass starts.
+    sweep_id = make_sweep(world)
+    made = []
+
+    class PinningSandbox(JudgingSandbox):
+        def __init__(self) -> None:
+            super().__init__()
+            self.executions_when_asked: list[int] = []
+            made.append(self)
+
+        def image_ref(self) -> str:
+            self.executions_when_asked.append(len(self.calls))
+            return self.image
+
+    monkeypatch.setattr(scorer, "DockerSandbox", PinningSandbox)
+
+    exit_code = scorer.score_command(sweep=sweep_id)
+
+    assert exit_code == 0
+    assert len(made) == 1
+    assert made[0].executions_when_asked == [0]
+    assert made[0].calls  # the same sandbox ran the code
 
 
 def test_docker_not_running_is_refused_before_a_pass_starts(

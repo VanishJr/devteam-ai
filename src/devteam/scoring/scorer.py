@@ -35,7 +35,7 @@ What is refused, before a pass starts:
 Each command is a new pass of the scores database, which records what was scored: the
 head, the image, every limit of the sandbox, the hashes of the sweep's two files, and one
 hash over the hidden records it used. A pass counts only when it is complete. Docker
-failing, the sandbox image changing, an error of the scores database or Ctrl-C stops it
+failing, a revision run on another image, an error of the scores database or Ctrl-C stops it
 with nothing counted, and the next command starts a new pass. A complete pass is compared
 with the previous complete pass of the same sweep or run: conditions first, then every
 result. Every difference is printed, and the exit code is 3 when there is one (protocol,
@@ -43,14 +43,13 @@ section 10: a sweep is scored twice and the two passes compared). If the scores 
 fails after the pass is complete, or Ctrl-C comes then, the pass counts and the message
 says so.
 
-How far the image check goes. Docker is asked for the image of the sandbox tag before the
-first execution and again after the last one, and another answer stops the pass. In
-between, the scorer compares the image that the harness reports for each revision, which
-is the image of the first of its two executions. The Docker sandbox asks Docker once, at
-its first execution, and repeats that answer from then on, so after that execution only
-the question at the end can show a tag that was built again. A tag that named another
-image for a while and the first one again at the end is not noticed: the containers start
-by tag, not by image ID.
+How the image is held. Before the pass starts, the sandbox that will score is asked for its
+image. It asks Docker once which image its tag names and starts every container of the pass
+from that image ID (`DockerSandbox.image_ref`), so the recorded image is the one that ran,
+even if the tag is built again meanwhile. If Docker removes the image during the pass, the
+pass stops. The scorer also compares the image that the harness reports for each revision
+(the image of the first of its two executions) with the recorded one, and another image
+stops the pass.
 
 Nothing flows back to the agents: no run-time module may import this module
 (`uv run lint-imports`), and the output names runs, revisions and suites, never tests. The
@@ -163,8 +162,8 @@ def score_command(
     """Run `devteam score` and return its exit code.
 
     Exactly one of `sweep` (a sweep id) and `run` (a run id). `sandbox` and `image_check`
-    exist for tests. The command uses Docker, and `image_check` asks Docker for the image of
-    the sandbox tag, before the first execution and after the last.
+    exist for tests. The command uses Docker, and `image_check` asks the sandbox that scores
+    for its image, once, before the first execution.
 
     Exit codes: 0 when the pass is complete, 3 when it is complete but differs from the
     previous one, 1 when scoring was refused or stopped, 130 when stopped by Ctrl-C. Also
@@ -181,7 +180,8 @@ def score_command(
     try:
         found = _what_to_score(settings, sweep, run)
         if sandbox is None:
-            sandbox, image_check = DockerSandbox(), _docker_image
+            sandbox = DockerSandbox()
+            image_check = sandbox.image_ref
         if image_check is None:
             raise ScoringRefusedError("a sandbox other than Docker needs an image check")
         image = image_check()  # Docker running and the image built, or refused here
@@ -194,7 +194,7 @@ def score_command(
         return _refuse(f"{database} cannot be read as the run-time database: {error}")
     try:
         with _lock(settings.state_dir):
-            return _score(settings, target, sandbox, image_check)
+            return _score(settings, target, sandbox)
     except (ScoringRefusedError, ScoresDatabaseError) as error:
         return _refuse(str(error))
     except ScoringStoppedError as error:
@@ -205,11 +205,6 @@ def score_command(
             file=sys.stderr,
         )
         return EXIT_STOPPED_BY_USER
-
-
-def _docker_image() -> str:
-    """Ask Docker now for the image that the sandbox tag names (a new sandbox: no cache)."""
-    return DockerSandbox().image_ref()
 
 
 def _what_to_score(settings: Settings, sweep: str | None, run: str | None) -> Target:
@@ -622,12 +617,7 @@ def _lock_holder(path: Path) -> str:
     return f"process {text}" if is_process_id else "an unknown process"
 
 
-def _score(
-    settings: Settings,
-    target: Target,
-    sandbox: Sandbox,
-    image_check: Callable[[], str],
-) -> int:
+def _score(settings: Settings, target: Target, sandbox: Sandbox) -> int:
     """Score every revision in a new pass, finish it and compare it with the previous one.
 
     What an SQLite error of the scores database means depends on when it happens. Before
@@ -644,7 +634,7 @@ def _score(
             pass_id = start_pass(scores, conditions)
             try:
                 try:
-                    solved = _score_revisions(scores, pass_id, target, sandbox, image_check)
+                    solved = _score_revisions(scores, pass_id, target, sandbox)
                 except sqlite3.Error as error:
                     raise ScoringStoppedError(
                         f"the scores database {path} failed: {error}"
@@ -706,11 +696,7 @@ def _compare(scores: sqlite3.Connection, earlier: Sequence[int], pass_id: int) -
 
 
 def _score_revisions(
-    scores: sqlite3.Connection,
-    pass_id: int,
-    target: Target,
-    sandbox: Sandbox,
-    image_check: Callable[[], str],
+    scores: sqlite3.Connection, pass_id: int, target: Target, sandbox: Sandbox
 ) -> int:
     """Score every revision of a started pass and finish it; return how many are solved."""
     conditions = target.conditions
@@ -737,25 +723,8 @@ def _score_revisions(
         solved += result.solved
         if number % PROGRESS_EVERY == 0:
             print(f"{number} of {len(target.revisions)} revisions scored", flush=True)
-    _check_image_after(conditions.image, image_check)
     finish_pass(scores, pass_id, len(target.revisions))
     return solved
-
-
-def _check_image_after(image: str, image_check: Callable[[], str]) -> None:
-    """Stop the pass if the sandbox tag names another image now than when the pass began.
-
-    The sandbox starts every container by its tag, so a rebuild of the tag during the pass
-    would change the image of the later executions without any report showing it.
-    """
-    try:
-        now = image_check()
-    except SandboxUnavailable as error:
-        raise ScoringStoppedError(f"Docker failed: {error}") from None
-    if now != image:
-        raise ScoringStoppedError(
-            f"the sandbox image changed during the pass: {image} became {now}"
-        )
 
 
 def _refuse(message: str) -> int:
