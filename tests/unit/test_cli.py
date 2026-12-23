@@ -128,10 +128,11 @@ def test_eval_takes_a_new_sweep_or_a_sweep_to_resume() -> None:
     parse = cli.build_parser().parse_args
     new = parse(
         ["eval", "--list", "dev", "--variants", "single-oneshot", "--repetitions", "3"]
-        + ["--seed", "7"]
+        + ["--seed", "7", "--limit", "5"]
     )
     resumed = parse(["eval", "--resume", SWEEP_ID])
 
+    assert new.limit == 5
     assert (new.list, new.variants, new.repetitions, new.seed, new.official, new.resume) == (
         "dev",
         ["single-oneshot"],
@@ -156,6 +157,7 @@ def test_eval_takes_a_new_sweep_or_a_sweep_to_resume() -> None:
         ["eval", "--list", "no-such-list"],
         ["eval", "--list", "dev", "--repetitions", "0"],
         ["eval", "--list", "dev", "--seed", "-1"],
+        ["eval", "--list", "dev", "--limit", "0"],
     ],
 )
 def test_eval_without_a_list_or_with_bad_options_is_a_usage_error(argv, capsys) -> None:
@@ -164,6 +166,17 @@ def test_eval_without_a_list_or_with_bad_options_is_a_usage_error(argv, capsys) 
 
     assert exit_info.value.code == 2
     assert "usage: devteam eval" in capsys.readouterr().err
+
+
+def test_eval_hands_its_options_to_the_runner(monkeypatch) -> None:
+    from devteam.evaluation import runner
+
+    seen = {}
+    monkeypatch.setattr(runner, "eval_command", lambda **options: seen.update(options) or 0)
+
+    cli.main(["eval", "--list", "dev", "--limit", "5", "--variants", "single-oneshot"])
+
+    assert (seen["task_list"], seen["limit"], seen["variants"]) == ("dev", 5, ["single-oneshot"])
 
 
 def test_devteam_eval_loads_its_logic_and_no_scoring_module() -> None:

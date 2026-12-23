@@ -57,6 +57,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
 
     return eval_command(
         task_list=args.list,
+        limit=args.limit,
         variants=args.variants,
         repetitions=args.repetitions,
         seed=args.seed,
@@ -166,6 +167,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     start_or_resume.add_argument(
         "--resume", metavar="SWEEP_ID", help="continue an open sweep with its own manifest"
+    )
+    sweep.add_argument(
+        "--limit",
+        type=_positive_int,
+        default=None,
+        metavar="N",
+        help="only the first N tasks of the dev list (default: every task)",
     )
     sweep.add_argument(
         "--variants", nargs="+", default=None, metavar="VARIANT", help="variants of a new sweep"
