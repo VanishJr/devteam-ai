@@ -47,6 +47,7 @@ the leak audit. Work toward v0.1 (2026-12-22) follows `docs/implementation-plan.
 ```
 src/devteam/
   cli.py         the `devteam` command; each subcommand imports only what it needs
+  demo.py        `devteam demo`: runs eval, score and report as separate processes
   config.py      typed settings (no path to hidden data)
   export.py      export bundle
   domain/        validated handoffs and events (pure data)
@@ -81,10 +82,12 @@ uv run devteam data freeze   # draw the task lists into splits/ once (after pref
 uv run devteam data freeze --folder DIR   # the same draw into an empty folder, to compare
 uv run devteam run --task TASK_ID       # one single-oneshot run on a dev task (Docker, paid: OK first)
 uv run devteam eval --list dev --variants single-oneshot --repetitions 3   # sweep (paid: OK first)
+uv run devteam eval --list dev --limit 5 --variants single-oneshot --repetitions 1   # first 5 tasks (paid)
 uv run devteam eval --resume SWEEP_ID    # continue an open sweep from its manifest (paid too)
 uv run devteam score --sweep SWEEP_ID    # score a closed sweep on the hidden tests (Docker)
 uv run devteam score --run RUN_ID        # one finished run: of a closed sweep, or on a dev task
 uv run devteam report --sweep SWEEP_ID   # pass rate, tokens and USD per variant
+uv run devteam demo          # eval on five dev tasks, then score and report (Docker, paid: OK first)
 uv run pytest -m docker      # only the sandbox tests with real containers (needs Docker)
 docker build --provenance=false --tag devteam-sandbox:3 src/devteam/sandbox/image   # build the sandbox image
 uv run devteam serve         # dashboard on http://127.0.0.1:8000

@@ -435,7 +435,7 @@ held-out.
 
 ### B-21 · Release v0.1 · P0
 
-**Owner:** Wai Yan · **Issue:** #21 · **PR:** #92 · **Closed:** – · **Done by:** Wai Yan (change log, README)
+**Owner:** Ivan · **Issue:** #21 · **PR:** #92, #101 · **Closed:** – · **Done by:** Wai Yan (change log, README), Ivan (`devteam demo`, `devteam eval --limit`)
 
 **Why:** a tagged, reproducible milestone is required.
 

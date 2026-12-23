@@ -70,6 +70,10 @@ release.
   `--resume`, and closes the sweep with the head of its event log once every entry has a run
   that counts. `devteam report` prints pass rate, tokens and USD per variant of a scored sweep
   (B-18, #98).
+- `devteam demo` runs the one-shot agent on the first five dev tasks, scores the code and prints
+  the scores. It starts `eval`, `score` and `report` as separate processes, so the one that runs
+  agents never loads scoring code. `devteam eval --limit N` takes only the first N tasks of the
+  dev list; the official lists take no limit (B-21, #101).
 
 ### Dashboard
 
@@ -88,7 +92,6 @@ release.
 ### Still open before the tag
 
 - B-19: the one-shot pilot on the dev set.
-- B-21: the demo command in the README, which needs B-16 and B-18; tag `v0.1`, the GitHub release
-  and the release entry in `PROGRESS.md`.
+- B-21: tag `v0.1`, the GitHub release and the release entry in `PROGRESS.md`.
 - The version is raised for the tag. It is still `0.0.0` in `pyproject.toml`, in
   `src/devteam/__init__.py` and in `uv.lock`, which `uv lock` brings up to date.
