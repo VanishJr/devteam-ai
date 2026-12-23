@@ -372,7 +372,7 @@ held-out.
 
 ### B-18 · Small sweep runner with cost guard · P0
 
-**Owner:** unassigned · **Issue:** #18 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Artur · **Issue:** #18 · **PR:** #98 · **Closed:** – · **Done by:** Artur (sweep runner, sweep files, `devteam eval`; pass rate, tokens and USD per variant, `devteam report`)
 
 **Why:** the pilot and the v0.1 evidence command need to run a variant over a task list.
 
