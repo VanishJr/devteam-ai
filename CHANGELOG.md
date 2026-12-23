@@ -8,8 +8,8 @@ details are in [PROGRESS.md](PROGRESS.md); the items and their acceptance criter
 
 v0.1 shows that the pieces of the experiment work on their own: benchmark data, an isolated
 sandbox, a hidden-test harness, a budgeted LLM gateway, a run engine with an append-only
-history, and a first dashboard page. The one-shot baseline on the dev set (B-16 to B-19)
-completes the release.
+history, and a first dashboard page. The one-shot pilot on the dev set (B-19) completes the
+release.
 
 ### Benchmark data
 
@@ -64,6 +64,12 @@ completes the release.
 - Groundwork for the sweep runner: the engine can run a task inside a sweep and start a voided
   run again under a new start number, and `devteam.llm.pricing` holds the one price table
   (B-18 in part, #75, #91).
+- `devteam eval` runs a sweep: the chosen variants over a task list for a number of
+  repetitions. It writes a manifest before the first call, refuses a sweep whose cost bound
+  (runs times token cap times output price) exceeds the USD cap, continues an open sweep with
+  `--resume`, and closes the sweep with the head of its event log once every entry has a run
+  that counts. `devteam report` prints pass rate, tokens and USD per variant of a scored sweep
+  (B-18, #98).
 
 ### Dashboard
 
@@ -81,7 +87,6 @@ completes the release.
 
 ### Still open before the tag
 
-- B-18: the sweep runner with its cost guard (`devteam eval`).
 - B-19: the one-shot pilot on the dev set.
 - B-21: the demo command in the README, which needs B-16 and B-18; tag `v0.1`, the GitHub release
   and the release entry in `PROGRESS.md`.
