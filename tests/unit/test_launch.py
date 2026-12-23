@@ -3,7 +3,7 @@
 The end-to-end tests go through `devteam.cli.main`, as a person would. The provider
 adapter is replaced by the scripted LLM and the Docker sandbox by the fake sandbox: no
 network, no Docker, no code is run. The templates are stubs made of placeholders only,
-written to a folder of the test: no template may exist before B-09. The settings come
+written to a folder of the test, so that no test depends on their wording. The settings come
 from environment variables set here; the `.env` file of the repository is not read.
 
 The frozen lists are made-up task IDs in a folder of the test as well. No test reads or
@@ -344,7 +344,7 @@ def test_without_templates_the_command_is_refused_before_any_run_or_provider_cal
 
     exit_code = cli.main(["run", "--task", "17"])
 
-    message = "written only after the task lists are frozen (backlog B-09)"
+    message = "the prompt version file VERSION is missing"
     assert_refused(exit_code, capsys, message, folders, llm)
 
 

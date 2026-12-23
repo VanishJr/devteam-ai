@@ -7,7 +7,7 @@
 - `run_command(task_id, variant)`: the body of `devteam run`. The CLI calls only this
   function, so the import contracts check everything the command loads.
 
-Until the templates are written after B-09, `build_engine` raises `TemplateError` before
+If a prompt template is missing or not valid, `build_engine` raises `TemplateError` before
 it creates anything, so neither command can start a run.
 
 `devteam run` makes one benchmark run outside a sweep (`Engine.run_public_task`). An

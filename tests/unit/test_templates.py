@@ -1,7 +1,7 @@
 """Prompt templates (backlog B-16): loading, checks, and building the parts of a request.
 
-No template may exist before B-09. The templates here are stubs made of placeholders only:
-they hold no instruction for a model.
+The templates here are stubs made of placeholders only, so that no test depends on the
+wording of the real ones; `test_prompt_files.py` checks those.
 """
 
 import json
@@ -46,8 +46,8 @@ def prompts_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return folder
 
 
-def test_without_a_version_file_there_are_no_templates_until_b09(prompts_dir: Path) -> None:
-    with pytest.raises(TemplateError, match=r"no prompt templates .* \(backlog B-09\)"):
+def test_a_missing_version_file_is_named(prompts_dir: Path) -> None:
+    with pytest.raises(TemplateError, match="the prompt version file VERSION is missing"):
         load_templates()
 
 
