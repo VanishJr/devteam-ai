@@ -102,8 +102,11 @@ iteration. In code-in-view variants the same restricted prompt is used.
   response limit to what is left of the budget. If less than 2,000 tokens would remain for the
   response, the call is refused and the run ends as `budget_exhausted`. A response cut off by the
   limit is counted, ends the run the same way, and the last complete revision is final.
-- **Malformed output.** A handoff that fails validation gets one repair call, which is counted. A
-  second failure ends the run as `failed`. The malformed rate is reported per role.
+- **Malformed output.** A handoff that fails validation gets one repair call, which is counted.
+  A second failure ends the run as `failed`. A refusal by the model is not a handoff: it gets no
+  repair call, ends the run as `failed` at once, and its text never becomes a revision. The
+  malformed rate is reported per role, with refusals counted separately by the stop reason in the
+  call log.
 - **Retries.** The provider SDK's own retries are switched off. The gateway retries rate-limit and
   server errors itself, so every attempt is in the call log.
 - **Benchmark mode** forbids prompt caching, fallback models and per-role models. The model id
@@ -201,7 +204,7 @@ The denominator is always the runs listed in the sweep manifest.
 | Agent-test validity | Share of agent-written tests that the reference solution passes, for every test-writing variant |
 | False accepts and rejects | Runs that ended with all agent tests passing but are not solved, and runs that ended failed but are solved |
 | Gain and loss | Final pass rate split into: solved at revision 1, fixed later, broken later |
-| Stop reasons | Per variant: tests passed, iteration limit, token cap, malformed output |
+| Stop reasons | Per variant: tests passed, iteration limit, token cap, malformed output, refusal |
 | Disputes | Tests changed or removed per variant, and how many of those the reference solution passes |
 | Memorisation | Section 9 |
 

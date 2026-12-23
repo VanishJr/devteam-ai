@@ -259,7 +259,7 @@ flowchart TB
 | `dispute` | A flagged test is derived again without the code and kept or corrected | `executing` |
 | `ready_for_review` | All agent tests pass. Product mode waits for a human; a benchmark run ends here | `exported`, or `coding` if the human requests changes |
 | `exported` | The human approved and the bundle was written | End |
-| `failed` | Iteration limit reached, or output still malformed after the repair call | End |
+| `failed` | Iteration limit reached, output still malformed after the repair call, or a refusal by the model | End |
 | `budget_exhausted` | Token cap reached at any step; the last complete revision is final | End |
 
 ```mermaid
@@ -446,7 +446,7 @@ together with the product design: evidence bundle, approval gate and tamper-evid
 | Collaborative overhead | Share of tokens spent in plan, test, change-request and dispute calls, and the ratio of total tokens, `team` to `single-iter` |
 | Execution cost | Sandbox executions and wall-clock seconds per run |
 | Agent-test quality (secondary) | Share of agent-written tests that the reference solution passes; runs that ended with all agent tests passing but are not solved, and the reverse |
-| Stop reasons (secondary) | Per variant: tests passed, iteration limit, token cap, malformed output |
+| Stop reasons (secondary) | Per variant: tests passed, iteration limit, token cap, malformed output, refusal |
 
 The course names these measures and leaves their definition to us (decision 3 in section 16).
 
