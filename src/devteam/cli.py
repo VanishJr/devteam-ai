@@ -4,7 +4,8 @@ Subcommands, each filled in by its backlog item:
 
 - run-time side: `serve` (dashboard), `run` (one task), `eval` (sweep);
 - data side: `data fetch`, `data split`, `data freeze`;
-- scoring side: `preflight` (reference check), `score`, `report`. `audit` follows later.
+- scoring side: `preflight` (reference check), `score`, `report`. `audit` follows later;
+- `demo` runs `eval`, `score` and `report` one after the other, each in its own process.
 
 How to add or fill in a subcommand: write one function `cmd_<name>(args) -> int` that
 returns the exit code, and register it with one `_register` line in `build_parser`.
@@ -106,6 +107,13 @@ def cmd_report(args: argparse.Namespace) -> int:
     from devteam.evaluation.report import report_command
 
     return report_command(sweep=args.sweep)
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    """Run the one-shot agent on five dev tasks, score the code and print the scores."""
+    from devteam.demo import demo_command
+
+    return demo_command()
 
 
 def _positive_int(text: str) -> int:
@@ -239,6 +247,8 @@ def build_parser() -> argparse.ArgumentParser:
     sweep_or_run.add_argument("--run", metavar="RUN_ID", help="score one finished benchmark run")
     report = _register(commands, "report", cmd_report, "print the metrics of a scored sweep")
     report.add_argument("--sweep", metavar="SWEEP_ID", required=True, help="a scored sweep")
+    demo_help = "run single-oneshot on five dev tasks and print the scores (paid model calls)"
+    _register(commands, "demo", cmd_demo, demo_help)
     return parser
 
 
@@ -246,3 +256,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Parse the command line, call the chosen subcommand, return its exit code."""
     args = build_parser().parse_args(argv)
     return args.function(args)
+
+
+if __name__ == "__main__":  # `devteam demo` starts the other commands this way
+    sys.exit(main())

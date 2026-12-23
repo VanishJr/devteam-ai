@@ -17,6 +17,7 @@ SUBCOMMANDS = [
     (["preflight"], cli.cmd_preflight, "B-08"),
     (["score", "--sweep", "sweep-20261221T153000Z-1a2b3c4d"], cli.cmd_score, "B-17"),
     (["report", "--sweep", "sweep-20261221T153000Z-1a2b3c4d"], cli.cmd_report, "B-18"),
+    (["demo"], cli.cmd_demo, "B-21"),
 ]
 
 
@@ -28,7 +29,7 @@ def test_each_subcommand_has_its_own_function(argv, function, backlog_item) -> N
 
 
 # Subcommands whose backlog item has landed are no longer stubs.
-IMPLEMENTED = {"B-04", "B-05", "B-08", "B-09", "B-16", "B-17", "B-18", "B-20"}
+IMPLEMENTED = {"B-04", "B-05", "B-08", "B-09", "B-16", "B-17", "B-18", "B-20", "B-21"}
 STUBS = [command for command in SUBCOMMANDS if command[2] not in IMPLEMENTED]
 
 
@@ -50,7 +51,7 @@ def test_help_lists_every_top_level_subcommand(capsys) -> None:
 
     help_text = capsys.readouterr().out
     assert exit_info.value.code == 0
-    for name in ["serve", "run", "eval", "data", "preflight", "score", "report"]:
+    for name in ["serve", "run", "eval", "data", "preflight", "score", "report", "demo"]:
         assert name in help_text
 
 
