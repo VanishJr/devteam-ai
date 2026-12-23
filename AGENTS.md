@@ -19,9 +19,9 @@ University team project: Deep Learning / Generative AI (DSC120C), group GenAI_DS
 
 **Status:** v0.1 is in progress. The run-time core, the data download and split, the sandbox, the
 hidden-test harness, the reference check, the frozen task lists, the scorer, the sweep runner, a
-first sweep report and a first dashboard page are on `main`. The prompts are still missing, and so
-is the rest of the evaluation: the other metrics, the evaluation report and the leak audit. Work
-toward v0.1 (2026-12-22) follows `docs/implementation-plan.md`.
+first sweep report, a first dashboard page and the prompt templates of `single-oneshot` are on
+`main`. The rest of the evaluation is still missing: the other metrics, the evaluation report and
+the leak audit. Work toward v0.1 (2026-12-22) follows `docs/implementation-plan.md`.
 
 | Read this | For |
 |---|---|
@@ -79,6 +79,7 @@ uv run devteam data split --force  # replace an earlier split; audit its sweeps 
 uv run devteam preflight     # check every reference solution (Docker, after the split)
 uv run devteam data freeze   # draw the task lists into splits/ once (after preflight)
 uv run devteam data freeze --folder DIR   # the same draw into an empty folder, to compare
+uv run devteam run --task TASK_ID       # one single-oneshot run on a dev task (Docker, paid: OK first)
 uv run devteam eval --list dev --variants single-oneshot --repetitions 3   # sweep (paid: OK first)
 uv run devteam eval --resume SWEEP_ID    # continue an open sweep from its manifest (paid too)
 uv run devteam score --sweep SWEEP_ID    # score a closed sweep on the hidden tests (Docker)
