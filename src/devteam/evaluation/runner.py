@@ -27,9 +27,12 @@ same, the one that started first counts, so a later one cannot replace a known r
 
 Interrupted runs. An error that is not a result of the run leaves it without a final
 event. It stops the sweep: no new run starts, the runs already going finish, and the
-command exits with 1. Ctrl-C does the same and exits with 130. The command never retries by
-itself, so an outage that lasts cannot make it spend or loop. The sweep stays open, and
-`devteam eval --resume SWEEP_ID` goes on with every entry that has no run that counts:
+command exits with 1. Ctrl-C does the same and exits with 130; pressed again, it changes
+nothing, because the command keeps the lock until those runs have ended. An error of the
+command itself, such as a closed output pipe, stops the sweep in the same way. The command
+never retries by itself, so an outage that lasts cannot make it spend or loop. The sweep
+stays open, and `devteam eval --resume SWEEP_ID` goes on with every entry that has no run
+that counts:
 
 - An infrastructure failure of the first start voids the run: a provider outage that
   outlasts the gateway's retries, a Docker failure, or a host crash. The entry starts again
@@ -45,11 +48,14 @@ cause is recorded in `interrupted.json` when the run stops. A run without a fina
 without a record was left by a process that died. If its last model call failed for good
 (`fatal_error` in the call log), that call was the cause; if not, it was a host crash.
 
-A second start can spend a second budget. Before the runner gives out start number 2, it
-applies the cost guard again, with one more budget for each entry that has a second start.
+The cost guard is applied again each time a sweep goes on, with the USD cap of the settings
+as it is then and one more budget for each entry that has a second start or gets one now.
 
-Docker and the sandbox image are checked before the sweep starts, so that a Docker failure
-during the sweep is one and not a missing image.
+A sweep keeps its model, effort, token cap and prompt version. `--resume` refuses other
+settings, and templates of another version than the sweep's logged calls.
+
+Docker and the sandbox image are checked before the sweep starts, so that a missing image is
+no Docker failure of a run. Do not build the image during a sweep (sandbox/image/README.md).
 
 Run-time code: never imports scoring code and never reads scores.
 
@@ -71,7 +77,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import get_args
 
-from devteam.agents.templates import TemplateError
+from devteam.agents.templates import TemplateError, load_templates
 from devteam.benchmark.public import SplitName, load_public_task, load_task_ids
 from devteam.config import Settings, SettingsError
 from devteam.domain.events import TaskSubmitted, read_event
@@ -162,6 +168,7 @@ def eval_command(
         settings = Settings()
     except (ValueError, OSError) as error:  # an invalid value, or a .env that cannot be read
         return _refuse(f"could not read the settings: {error}")
+    prompt_version = None  # not checked for an engine of a test
     try:
         settings.check_benchmark_mode()
         if resume is None:
@@ -185,6 +192,7 @@ def eval_command(
         if engine is None:
             DockerSandbox().image_ref()  # Docker running and the image built, or refused here
             engine = build_engine(settings)
+            prompt_version = load_templates().version
         if resume is None:
             path = write_manifest(settings.state_dir, manifest)
             print(
@@ -206,13 +214,17 @@ def eval_command(
         print("devteam eval: stopped before the first run", file=sys.stderr)
         return EXIT_STOPPED_BY_USER
     try:
-        return _drive(settings, manifest, tasks, engine)
+        return _drive(settings, manifest, tasks, engine, prompt_version)
     except (SweepRefusedError, SweepFileError) as error:
         return _refuse(str(error))
     except (OSError, sqlite3.Error) as error:  # for example a full disk
         return _refuse(f"{type(error).__name__}: {error}")
     except KeyboardInterrupt:  # outside the runs, which handle Ctrl-C themselves
-        print("devteam eval: stopped; the sweep stays open", file=sys.stderr)
+        print(
+            f"devteam eval: stopped. `uv run devteam eval --resume {manifest.sweep_id}` goes on, "
+            "or says that the sweep is closed",
+            file=sys.stderr,
+        )
         return EXIT_STOPPED_BY_USER
 
 
@@ -344,8 +356,28 @@ def _check_settings_fit(settings: Settings, manifest: SweepManifest) -> None:
         )
 
 
+def _check_prompt_version(settings: Settings, sweep_id: str, version: str) -> None:
+    """Refuse to go on with a sweep whose logged calls used templates of another version."""
+    database = database_path(settings)
+    if not database.exists():  # no call of any sweep yet
+        return
+    with closing(connect(database)) as conn:
+        migrate(conn)
+        used = {call.request.prompt_version for call in read_calls(conn, sweep_id)}
+    if used - {version}:
+        raise SweepRefusedError(
+            f"the prompt templates have version {version!r}, but sweep {sweep_id} has calls with "
+            f"{', '.join(repr(name) for name in sorted(used - {version}))}. A sweep uses one "
+            "version: put the templates back, or start a new sweep"
+        )
+
+
 def _drive(
-    settings: Settings, manifest: SweepManifest, tasks: dict[int, PublicTask], engine: Engine
+    settings: Settings,
+    manifest: SweepManifest,
+    tasks: dict[int, PublicTask],
+    engine: Engine,
+    prompt_version: str | None,
 ) -> int:
     """Run what a sweep still needs, under its lock, and close it if every entry is done."""
     state_dir, sweep_id = settings.state_dir, manifest.sweep_id
@@ -356,7 +388,10 @@ def _drive(
         view = _read_log(settings, manifest)
         _record_left_runs(settings, manifest, view)
         todo = _next_starts(manifest, view, load_interruptions(state_dir, sweep_id))
-        _check_second_starts(settings, manifest, view, todo)
+        if todo:  # with nothing left to run, the sweep is only closed
+            _check_cost_again(settings, manifest, view, todo)
+            if prompt_version is not None:
+                _check_prompt_version(settings, sweep_id, prompt_version)
         print(f"sweep {sweep_id}: {len(todo)} of {len(manifest.entries)} runs to go", flush=True)
         stopped_by_user = _run_entries(engine, manifest, tasks, todo, state_dir)
         view = _read_log(settings, manifest)
@@ -503,29 +538,30 @@ def _next_starts(
     return todo
 
 
-def _check_second_starts(
+def _check_cost_again(
     settings: Settings,
     manifest: SweepManifest,
     view: LogView,
     todo: Sequence[tuple[ManifestEntry, int]],
 ) -> None:
-    """Apply the cost guard again before an entry gets start number 2 for the first time.
+    """Apply the cost guard to the whole sweep before it goes on.
 
-    The sweep can then cost one more budget for every entry with a second start.
+    The sweep can cost one more budget for every entry that has a second start or gets one
+    now. The cap is the one of the settings today: it may be lower than at the start.
     """
     before = {key for key, runs in view.runs.items() if any(run.start > 1 for run in runs)}
     second = before | {entry_key(entry) for entry, start in todo if start > 1}
-    if second == before:
-        return
     bound = _cost_bound(settings, len(manifest.entries) + len(second))
     cap = Decimal(str(settings.max_sweep_usd))
     if bound > cap:
         raise SweepRefusedError(
-            f"sweep {manifest.sweep_id} has {len(second)} entries with a second start, each "
-            f"with a budget of its own. It could then cost up to USD {bound}, more than the "
-            f"cap DEVTEAM_MAX_SWEEP_USD = {cap}. Nothing was run; the cap is a team decision"
+            f"sweep {manifest.sweep_id} could cost up to USD {bound}: {len(manifest.entries)} "
+            f"entries and {len(second)} second starts, each with a budget of its own. That is "
+            f"more than the cap DEVTEAM_MAX_SWEEP_USD = {cap}. Nothing was run; the cap is a "
+            "team decision"
         )
-    print(f"{len(second)} entries have a second start: the sweep costs at most USD {bound} now")
+    if second != before:
+        print(f"{len(second)} entries have a second start: the sweep costs at most USD {bound} now")
 
 
 def _cause(error: RunInterruptedError) -> Cause:
@@ -535,6 +571,12 @@ def _cause(error: RunInterruptedError) -> Cause:
     if isinstance(error.__cause__, SandboxUnavailable):
         return "docker_failure"
     return "other"
+
+
+def _error_text(error: BaseException | None) -> str:
+    """Return type and message of an error, with half characters escaped so UTF-8 can hold it."""
+    text = f"{type(error).__name__}: {error}"
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _run_entries(
@@ -549,6 +591,8 @@ def _run_entries(
     The first run that fails stops the sweep: no entry starts after it, and the runs already
     going finish. The failing worker raises the stop flag itself, before its thread takes
     the next entry, so nothing starts after a failure, whatever the main thread is doing.
+    However this function ends, also by an error of its own such as a closed output pipe, no
+    run is going any more and none starts later: the caller gives the lock back then.
     """
     stop = threading.Event()
     recording = threading.Lock()  # one thread at a time rewrites interrupted.json
@@ -572,7 +616,7 @@ def _run_entries(
                 start=start,
                 run_id=error.run_id,
                 cause=_cause(error),
-                error=f"{type(error.__cause__).__name__}: {error.__cause__}",
+                error=_error_text(error.__cause__),
                 recorded_at=utc_now(),
             )
             try:
@@ -590,31 +634,60 @@ def _run_entries(
     executor = ThreadPoolExecutor(max_workers=manifest.concurrency)
     futures: dict[Future[bool], tuple[ManifestEntry, int]] = {}
     finished = 0
+    failures_shown: set[Future[bool]] = set()
+    stopped_by_user = False
     try:
         for entry, start in todo:
             futures[executor.submit(run, entry, start)] = (entry, start)
         for future in as_completed(futures):
             error = future.exception()
             if error is not None:
+                failures_shown.add(future)
                 print(_failure(*futures[future], error), file=sys.stderr, flush=True)
             elif future.result():
                 finished += 1
                 if finished % PROGRESS_EVERY == 0 or finished == len(todo):
                     print(f"{finished} of {len(todo)} runs finished", flush=True)
     except KeyboardInterrupt:
+        stopped_by_user = True
         stop.set()
-        print("stopping: waiting for the runs already going to end", file=sys.stderr, flush=True)
-        executor.shutdown(wait=True, cancel_futures=True)
-        return True
-    executor.shutdown(wait=True)
-    return False
+        print(
+            "stopping: waiting for the runs already going to end, which can take minutes. "
+            "Ctrl-C again does not end them sooner",
+            file=sys.stderr,
+            flush=True,
+        )
+    finally:
+        stop.set()
+        _wait_for_runs(executor)
+    for future, (entry, start) in futures.items():  # what failed during the wait
+        if future.cancelled() or future in failures_shown:
+            continue
+        error = future.exception()
+        if error is not None:
+            print(_failure(entry, start, error), file=sys.stderr, flush=True)
+    return stopped_by_user
+
+
+def _wait_for_runs(executor: ThreadPoolExecutor) -> None:
+    """Drop the runs that have not started and wait until those already going have ended.
+
+    Ctrl-C does not end the wait: a run that went on without the sweep's lock could meet a
+    second runner that takes it for a dead one and starts its entry again.
+    """
+    while True:
+        try:
+            executor.shutdown(wait=True, cancel_futures=True)
+            return
+        except KeyboardInterrupt:
+            continue
 
 
 def _failure(entry: ManifestEntry, start: int, error: BaseException) -> str:
     """Describe a run that failed, with its cause and what `--resume` will do about it."""
     where = _entry_text(entry)
     if not isinstance(error, RunInterruptedError):
-        return f"{where}: the run did not start: {type(error).__name__}: {error}"
+        return f"{where}: the run did not start: {_error_text(error)}"
     kind = _cause(error)
     if kind == "other":
         then = "a setup problem or a bug, not a result: fix it, then resume"
@@ -622,8 +695,7 @@ def _failure(entry: ManifestEntry, start: int, error: BaseException) -> str:
         then = f"an infrastructure failure ({kind}): the run is voided and starts again fresh"
     else:
         then = f"an infrastructure failure ({kind}): start {start} will be continued"
-    cause = error.__cause__
-    return f"{where}: {error}. Cause: {type(cause).__name__}: {cause}. This is {then}"
+    return f"{where}: {error}. Cause: {_error_text(error.__cause__)}. This is {then}"
 
 
 def _entry_text(entry: ManifestEntry) -> str:
