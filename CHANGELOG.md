@@ -23,7 +23,8 @@ completes the release.
   and lists the eligible and the excluded tasks with reason codes (B-08, #84). On the real data:
   378 pool tasks, 373 eligible, 5 excluded.
 - `devteam data freeze` draws the held-out, dev and extension lists once and writes them, task
-  IDs only, to `splits/` (B-09 in part, #85).
+  IDs only, to `splits/`. The lists of 100, 30 and 236 tasks are committed, and CI fails if one of
+  them changes (B-09, #85, #93, #97).
 
 ### Sandbox and hidden-test harness
 
@@ -33,6 +34,9 @@ completes the release.
 - The hidden-test harness runs a code revision against both hidden suites in the sandbox. The
   MBPP+ suite passes only if a random line printed after its last test is seen, so code that
   exits early with code 0 fails (B-07, #80).
+- `devteam score` runs every saved revision of a closed sweep, or of one finished run, against both
+  hidden suites. The results go to a separate, append-only database that holds test numbers and
+  outcomes, never test text (B-17, #90).
 
 ### LLM access
 
@@ -69,20 +73,16 @@ completes the release.
 ### Repository and process
 
 - CI runs lint, format, the import contracts and the tests, including the Docker tests, on every
-  push and pull request (B-01 in part, #47).
+  push and pull request (B-01, #47).
 - MIT license, issues, labels, milestones and a CODEOWNERS file that asks for a second reviewer
   on the guarded paths (B-02, #49, #64).
 
 ### Still open before the tag
 
-- B-01: the check of the hashes of `splits/` in CI. The test is there and has nothing to compare
-  until the lists are committed.
-- B-09: the commit of the lists and their hashes in `splits/`, and its record in `PROGRESS.md`.
 - B-16: prompt templates for the `single-oneshot` variant.
-- B-17: the scorer command and the scores database (`devteam score`).
 - B-18: the sweep runner with its cost guard (`devteam eval`).
 - B-19: the one-shot pilot on the dev set.
-- B-21: the demo command in the README, which needs B-16 to B-18; tag `v0.1`, the GitHub release
+- B-21: the demo command in the README, which needs B-16 and B-18; tag `v0.1`, the GitHub release
   and the release entry in `PROGRESS.md`.
 - The version is raised for the tag. It is still `0.0.0` in `pyproject.toml`, in
   `src/devteam/__init__.py` and in `uv.lock`, which `uv lock` brings up to date.
