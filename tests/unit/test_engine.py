@@ -1,9 +1,8 @@
 """Tests of the engine (backlog B-10): a run of `single-oneshot`, its events and artifacts.
 
 The model is the scripted LLM and the sandbox is the fake sandbox: no network, no Docker,
-and no code is run. The code author is a stand-in written here. No prompt template may
-exist before B-09, so its only prompt part is the task text, and it parses the response as
-a `CodeRevision`.
+and no code is run. The code author is a stand-in written here. It uses no prompt template,
+so its only prompt part is the task text, and it parses the response as a `CodeRevision`.
 """
 
 import copy
@@ -97,7 +96,7 @@ def code_step(
 
 
 class StubAuthor:
-    """Stand-in for the single agent of B-16. It writes no template: the task is the prompt."""
+    """Stand-in for the single agent of B-16. It uses no template: the task is the prompt."""
 
     def __init__(self) -> None:
         """Remember every task view the engine hands over."""

@@ -8,8 +8,8 @@ sandbox.
 
 `serve_command` is the body of `devteam serve`. It hands the database of the settings to the
 read model, then tries to build the real engine and installs it for `start_run`. If no
-engine can be built, for example because the prompt templates do not exist before B-09 or
-no API key is set, the dashboard still starts: the run list and run pages work, and the
+engine can be built, for example because no API key is set or a prompt template is missing,
+the dashboard still starts: the run list and run pages work, and the
 form says why no run can start. Only invalid or unreadable settings stop the command,
 because without settings there is no database to show either.
 

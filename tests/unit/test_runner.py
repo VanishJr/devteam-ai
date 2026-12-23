@@ -2,7 +2,7 @@
 
 The model is a thread-safe stand-in written here and the sandbox only "loads" code: no
 network, no Docker, no code is run. The code author is a stub that sends the task text as
-its only prompt part: no prompt template may exist before B-09. The settings come from
+its only prompt part, with no prompt template. The settings come from
 environment variables set here; the `.env` file of the repository is not read. The frozen
 lists are made-up task IDs in a folder of the test: no test reads or writes `splits/` of
 the repository.

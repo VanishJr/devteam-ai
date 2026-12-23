@@ -1,8 +1,8 @@
 """The single agent (backlog B-16): one code call, at most one repair call, then the result.
 
-The agent gets stub templates made of placeholders only: no template may exist before
-B-09. Most tests hand it a scripted `ModelCall`; the last ones run it inside the engine
-with the scripted LLM and the fake sandbox, to see what the call log keeps.
+The agent gets stub templates made of placeholders only, so that no test depends on the
+wording of the real ones. Most tests hand it a scripted `ModelCall`; the last ones run it
+inside the engine with the scripted LLM and the fake sandbox, to see what the call log keeps.
 """
 
 from contextlib import closing

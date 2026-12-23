@@ -575,7 +575,7 @@ def test_an_unknown_run_gives_a_404_page(client) -> None:
 
 
 class StubAuthor:
-    """Stand-in for the single agent: no template exists before B-09, so the task is the prompt."""
+    """Stand-in for the single agent: it uses no template, so the task is the prompt."""
 
     def write_code(self, task: TaskView, call_model: ModelCall) -> CodeRevision:
         """Ask the model once and parse its answer."""
@@ -664,7 +664,7 @@ def served(monkeypatch, tmp_path: Path) -> dict:
 
 def test_serve_shows_the_run_list_even_when_the_engine_cannot_be_built(served, monkeypatch):
     def build_engine(settings):
-        raise TemplateError("the prompt templates arrive after B-09")
+        raise TemplateError("the prompt template code.txt is missing")
 
     monkeypatch.setattr("devteam.orchestrator.launch.build_engine", build_engine)
 
@@ -676,7 +676,7 @@ def test_serve_shows_the_run_list_even_when_the_engine_cannot_be_built(served, m
     client = TestClient(served["app"], base_url="http://127.0.0.1:8123")
     home = client.get("/")
     assert home.status_code == 200
-    assert "the prompt templates arrive after B-09" in home.text
+    assert "the prompt template code.txt is missing" in home.text
     assert "No runs yet." in home.text  # from the real read model
     assert client.get("/runs/no-such-run").status_code == 404
 

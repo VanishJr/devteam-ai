@@ -1,6 +1,6 @@
 """Prompt templates: where they are, how they are loaded, and how a request is built from one.
 
-No template exists before the task lists are frozen (backlog B-09). Until then
+The templates are the files in `prompts/`. If a file is missing or not valid,
 `load_templates` raises `TemplateError`, so no run can start. Adding the templates needs
 no code change: `prompts/README.md` lists the files (a `VERSION` and one template per
 kind of call) and the placeholders with their values and origins. The version is sent
@@ -130,15 +130,14 @@ def _without_prose(schema: Any) -> Any:
 def load_templates() -> PromptTemplates:
     """Read the version and the templates from `PROMPTS_DIR`.
 
-    Raises `TemplateError` if there is no version file yet, which is the case until the
-    templates are written after B-09, or if a template is missing or not valid.
+    Raises `TemplateError` if the version file or a template is missing, or a template is
+    not valid.
     """
     try:
         version = (PROMPTS_DIR / "VERSION").read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         raise TemplateError(
-            f"there are no prompt templates in {PROMPTS_DIR} yet: they are written only "
-            "after the task lists are frozen (backlog B-09)"
+            f"the prompt version file VERSION is missing in {PROMPTS_DIR}"
         ) from None
     texts = {}
     for kind in PLACEHOLDERS:
