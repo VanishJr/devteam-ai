@@ -8,8 +8,8 @@ details are in [PROGRESS.md](PROGRESS.md); the items and their acceptance criter
 
 v0.1 shows that the pieces of the experiment work on their own: benchmark data, an isolated
 sandbox, a hidden-test harness, a budgeted LLM gateway, a run engine with an append-only
-history, and a first dashboard page. The one-shot pilot on the dev set (B-19) completes the
-release.
+history, and a first dashboard page. A one-shot pilot on the dev set runs most of them
+together (B-19).
 
 ### Benchmark data
 
@@ -82,6 +82,14 @@ release.
   provenance (model, prompt version, tokens) and the result of loading it in the sandbox. Both
   pages get their data from the read model of #79 (B-20, #82).
 
+### One-shot pilot
+
+- `single-oneshot` on the 30 dev tasks, three repetitions, with Claude Haiku 5.5 and Claude
+  Sonnet 5.5 at a cap of 10,000 tokens per run: 71.1% and 83.3% of the runs pass both hidden
+  suites, for USD 0.15 in all. By a first, unchecked labelling, 39 of the 41 failures are
+  about a format the task text does not fix (B-19, #102). Details are in `PROGRESS.md`,
+  2026-12-23.
+
 ### Repository and process
 
 - CI runs lint, format, the import contracts and the tests, including the Docker tests, on every
@@ -91,7 +99,6 @@ release.
 
 ### Still open before the tag
 
-- B-19: the one-shot pilot on the dev set.
 - B-21: tag `v0.1`, the GitHub release and the release entry in `PROGRESS.md`.
 - The version is raised for the tag. It is still `0.0.0` in `pyproject.toml`, in
   `src/devteam/__init__.py` and in `uv.lock`, which `uv lock` brings up to date.

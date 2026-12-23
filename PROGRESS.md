@@ -19,6 +19,115 @@ goes into a new entry.
 
 ---
 
+## 2026-12-23: One-shot pilot on the dev set
+
+**Members:** Ivan Logutov approved and ran the pilot and scored it (B-19). Ivan, Artur Yurchenko
+and Wai Yan Tun took the decision on public examples below.
+
+**Completed:**
+- `single-oneshot` ran on the 30 tasks of `splits/dev.txt`, three repetitions, once with Claude
+  Haiku 5.5 and once with Claude Sonnet 5.5: two sweeps of 90 runs each. Both are closed and
+  scored on both hidden suites.
+- Before the sweeps, one run of dev task 554 with Sonnet 5.5 checked that the adapter works with
+  that model: run `02f15160848441a99e7dc86b26f0cb3e`, 398 input and 37 output tokens.
+- Every failed run is labelled "format not fixed by the task text" or "logic". "Format" also
+  covers a task text that allows several readings, when the code follows one and the tests expect
+  another. The labels are preliminary: they were assigned once and no team member has checked
+  them.
+
+**Experiments and results:**
+- Setup of both sweeps: the code of #99 (head `9f67ff5`, the same tree as `85271bd` on `main`),
+  templates `v1`, effort `medium`, a token cap of 10,000 per run (protocol, section 5), 4 runs at
+  a time, sandbox image `devteam-sandbox:3@sha256:552a2a9f…`. The model and the cap were set for
+  the command only; `.env` and the defaults were not changed.
+
+  | | Haiku 5.5 | Sonnet 5.5 |
+  |---|---|---|
+  | Sweep | `sweep-20261223T192702Z-f7dffc8b` | `sweep-20261223T192838Z-e9c18b78` |
+  | Seed | 2841747707 | 2208523046 |
+  | Head of the event log | seq 368, `a88cb6116a591ce541932f205d7e35918ec30a762d6fd737fab110d1a8323db7` | seq 728, `5b4d77e6287367bf069f769223e4a13052f74d7dd0735d170519dc142e0360bc` |
+  | Scoring pass | 1 | 2 |
+  | Passed MBPP asserts | 77 of 90 (85.6%) | 84 of 90 (93.3%) |
+  | Passed MBPP+ | 71 of 90 (78.9%) | 78 of 90 (86.7%) |
+  | Passed both (solved) | 64 of 90 (71.1%) | 75 of 90 (83.3%) |
+  | Tasks solved in all three repetitions | 19 of 30 | 25 of 30 |
+  | Tasks solved in none | 5 of 30 | 5 of 30 |
+  | Input / output tokens | 36,786 / 9,890 | 36,786 / 6,277 |
+  | Tokens per run: mean, largest | 519, 964 | 478, 598 |
+  | Cost of the sweep | USD 0.0086 | USD 0.1363 |
+  | Cost per run | USD 0.0001 | USD 0.0015 |
+
+- The pilot cost USD 0.15 in all, with the check run, by the price table in
+  `devteam.llm.pricing`. The cost guard had bounded the two sweeps at USD 0.45 and USD 9.
+- Pass rates, tokens and cost per sweep come from `devteam report`. The rates per suite come from
+  the scores database (`suite_scores` of each pass; each run has one revision).
+- Each of the 180 runs made one code call with `prompt_version = v1`, and every call ended
+  normally: no repair call, no refusal, no stop at the output limit, no retry. Every revision
+  loaded in the sandbox.
+- Both models are below the 90% line of protocol section 5. But the room that a loop can use is
+  smaller than the pass rates suggest: 14 of the 26 failures of Haiku and all 15 of Sonnet are in
+  five tasks whose tests expect something other than the natural reading (see below), and only 2
+  failures are logic errors.
+- 41 runs failed, on 11 tasks:
+
+  | | Failed runs | Format | Logic | Dev tasks with a format failure |
+  |---|---|---|---|---|
+  | Haiku 5.5 | 26 | 24 | 2 | 10 of 30: 558, 573, 579, 593, 612, 615, 722, 759, 769, 771 |
+  | Sonnet 5.5 | 15 | 15 | 0 | 5 of 30: 558, 593, 612, 615, 771 |
+  | Both | 41 | 39 (95%) | 2 (5%) | |
+
+  The two logic failures are Haiku runs of task 589. With both models the format failures exceed
+  10% of the dev tasks, so the team takes the decision of protocol section 5 (below).
+- The format failures concern the order of the result, the exact form of a number, which of two
+  readings of a word was meant, whether a boundary counts, and conventions for inputs the text
+  does not mention. In five tasks (558, 593, 612, 615 and 771) the tests expect something other
+  than the most natural reading of the text. The first original assert as a public example would
+  show the expected form in 4 of the 10 Haiku tasks (573, 615, 722, 769) and in 1 of the 5 Sonnet
+  tasks (615). Format failures would stay possible in 6 and 4 of the 30 tasks, still more than 10%.
+  They remain a limitation of the benchmark, reported with the results.
+- The labels of these five tasks are the least certain. Without them, format failures remain in 5 of
+  30 tasks for Haiku, still above the 10%, and in none for Sonnet.
+- The longest run used 964 tokens, a tenth of the pilot's cap. This says little about the loop
+  variants, so the token cap and the iteration limit stay provisional until the dress rehearsal
+  (B-31).
+
+**Design changes:**
+- Decision of the team, 2026-12-23 (protocol, section 5): every variant gets the first original
+  assert of each task as a public example, and the assert leaves the hidden set. It is the same for
+  every variant, and it should remove part of the failures where the task text does not settle the
+  expected form.
+- Nothing of this is built yet, and nothing changes for the agents until it is. It is planned for
+  v0.2, before the first tuning round (B-23) and the dress rehearsal (B-31), and needs, in this
+  order:
+  1. The leak audit (B-29) of every sweep made with the current hidden records. A new split
+     replaces the leak markers, and no sweep has been audited yet.
+  2. The rules that forbid it today: protocol sections 2 and 12, proposal sections 5 and 16, rule 1
+     of `AGENTS.md`, `docs/requirements.md`, the contract of `PublicTask` in the implementation
+     plan (section 4.3), `README.md` and the README of the prompts.
+  3. A split that moves the assert from the hidden to the public record. Two guards change for this
+     on purpose: the self-check of the split and `PublicTask`.
+  4. The reference check again, on the shorter hidden suite. The task lists stay as they are; a
+     listed task that is no longer eligible would need a decision of the team.
+  5. The one-shot baseline again on the dev set (a paid run).
+- To check when it is built: whether the MBPP+ tests of a task repeat the assert that becomes
+  public. Then it would not leave the hidden set completely.
+- The protocol now has the `None` rule in the definition of "eligible" and says how a refusal by the
+  model is handled (#100). Both rules were already in use; the edits were written after the pilot,
+  which had no refusal.
+
+**Obstacles and fixes:**
+- v0.1 was due on 2026-12-22 and was not released. Still open at the end of that day: B-09, B-16 to
+  B-19, B-21 and the last criterion of B-01. The new date is 2026-12-23. The dates of v0.2 and v1.0
+  have not changed, so four days are left for v0.2.
+
+**Links:** issue #19; #99 (the templates the pilot used); #100 (protocol); #102 (this entry).
+
+**Next:**
+- The release (B-21): version `0.1.0`, tag `v0.1` and the GitHub release. The demo command is merged
+  (#101).
+- v0.2: a backlog item for the public example, with an owner. Before the `protocol-v1` tag, define
+  the malformed rate exactly (per call or per run).
+
 ## 2026-12-23: First prompt templates
 
 **Members:** Ivan Logutov wrote the templates, the tuning log and their test, updated the docs

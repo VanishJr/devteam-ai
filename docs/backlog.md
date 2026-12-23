@@ -400,7 +400,7 @@ held-out.
 
 ### B-19 · One-shot pilot on the dev set · P0
 
-**Owner:** unassigned · **Issue:** #19 · **PR:** – · **Closed:** – · **Done by:** –
+**Owner:** Ivan · **Issue:** #19 · **PR:** #102 · **Closed:** 2026-12-23 · **Done by:** Ivan (the two pilot sweeps, their scoring and the write-up in `PROGRESS.md`), the team (decision on public examples)
 
 **Why:** measure how much room for improvement the benchmark model leaves, and what a run costs.
 
