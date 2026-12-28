@@ -19,6 +19,30 @@ goes into a new entry.
 
 ---
 
+## 2026-12-28: New dates for v0.2 and v1.0
+
+**Members:** Ivan Logutov moved the dates.
+
+**Completed:** nothing new since the release of v0.1.
+
+**Experiments and results:** none.
+
+**Design changes:**
+- v0.2 moves from 2026-12-27 to 2027-01-10 and v1.0 from 2027-01-03 to 2027-01-17, two weeks each.
+  The week from January 18 to 24 is the buffer. The content of both releases stays the same.
+- The presentation dates are still not announced. The plan no longer assumes early January: if the
+  presentations come before January 17, we show the latest release.
+
+**Obstacles and fixes:**
+- v0.2 was due on 2026-12-27 and was not released. All its items (B-22 to B-33) are still open. v0.1
+  came out only four days before that date, and the holidays followed. v1.0 depends on v0.2, so it
+  moves with it.
+
+**Links:** milestones v0.2 and v1.0; issue #22; #104 (this entry).
+
+**Next:** the loop engine (B-22), the leak audit (B-29), a backlog item for the public example, and
+the acceptance criteria of the other v0.2 items.
+
 ## 2026-12-23: Release v0.1
 
 **Members:** Ivan Logutov wrote `devteam demo` and prepared the release (B-21, taken over from Wai
