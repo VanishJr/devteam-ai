@@ -595,24 +595,29 @@ This is the failure and recovery case.
 
 ## 12. Milestones
 
-Presentations take place in the last two weeks of the semester, which we expect in early January
-2027. The exact dates are not announced yet, so everything a presentation needs is planned to be
-ready by 3 January. The week after that is a buffer.
+Presentations take place in the last two weeks of the semester. The exact dates are not announced
+yet. Everything a presentation needs is planned to be ready by 17 January 2027, and the week after
+that is a buffer. If the presentations come earlier, we show the latest release.
+
+On 2026-12-28 the dates of v0.2 (2026-12-27) and v1.0 (2027-01-03) moved by two weeks, because v0.1
+came out late and the holidays followed.
 
 | Release | Date | Content | Reproducible evidence |
 |---|---|---|---|
 | v0.1 feasibility and baseline | 2026-12-23 | Data download and split, Docker sandbox, hidden-test harness, reference check, frozen task lists, LLM gateway with budget, event log, the one-shot baseline, scorer, pilot, a first dashboard page | One command runs the one-shot baseline on five dev tasks and prints scores |
-| v0.2 integrated workflow | 2026-12-27 | The loop with all four iterative variants, resume, replay and retry, the dashboard with history, diffs, approval and export, leak audit, dress rehearsal, frozen protocol | Journeys J1 to J5 pass; the dress-rehearsal report can be regenerated |
-| v1.0 tested product and evidence | 2027-01-03 | Official sweep with ablations, usability review, evaluation report, final README | The report can be regenerated from the stored logs and scores |
+| v0.2 integrated workflow | 2027-01-10 | The loop with all four iterative variants, resume, replay and retry, the dashboard with history, diffs, approval and export, leak audit, dress rehearsal, frozen protocol | Journeys J1 to J5 pass; the dress-rehearsal report can be regenerated |
+| v1.0 tested product and evidence | 2027-01-17 | Official sweep with ablations, usability review, evaluation report, final README | The report can be regenerated from the stored logs and scores |
 
 | Week | Focus |
 |---|---|
 | Nov 30 to Dec 6 | Proposal agreed and committed, CI, settings, data download and split, sandbox |
 | Dec 7 to 13 | Engine core, gateway, ledger, logs |
 | Dec 14 to 20 | Hidden-test harness, reference check and frozen task lists, one-shot baseline, scorer, first dashboard page |
-| Dec 21 to 27 | Pilot, **v0.1** (Dec 23); loop and the four iterative variants, prompt development on the dev set, resume, replay and retry; dashboard: intake, timeline, revisions and diffs, review, approval, export; leak audit; journey tests; dress rehearsal; protocol frozen; **v0.2** |
-| Dec 28 to Jan 3 | Official sweep, scoring, analysis, evaluation report; usability sessions (participants are recruited in early December) and fixes; final README; **v1.0** |
-| Jan 4 to 10 | Buffer: extension set, remaining fixes, a rehearsal in which each member explains every part |
+| Dec 21 to 27 | Pilot, **v0.1** (Dec 23); first steps of the loop engine |
+| Dec 28 to Jan 3 | Holidays, reduced pace: loop engine, leak audit |
+| Jan 4 to 10 | The four iterative variants, prompt development on the dev set, resume, replay and retry; dashboard: intake, timeline, revisions and diffs, review, approval, export; journey tests; dress rehearsal; protocol frozen; **v0.2** |
+| Jan 11 to 17 | Official sweep, scoring, analysis, evaluation report; usability sessions (participants are recruited in early December) and fixes; final README; **v1.0** |
+| Jan 18 to 24 | Buffer: extension set, remaining fixes, a rehearsal in which each member explains every part |
 
 Each release gets a tag, a short change log and a `PROGRESS.md` entry.
 
@@ -632,8 +637,8 @@ same amount of tuning before the official sweep.
 | Tester writes wrong tests | Correct code is rejected | Dispute step with a blind second derivation; agent-test quality metrics |
 | Coder and tester share one model's blind spots | Wrong code passes its tests | Hidden tests decide in the benchmark; held-back checks and the "agent tests only" label in the product |
 | Scope is too large for the time | Unfinished product or missing evaluation | Evaluation infrastructure first; a first dashboard page already in v0.1; the cut list below |
-| Holiday weeks: members or usability participants unavailable | Slipped v0.2 or missing usability review | Availability agreed in the first week; participants recruited in early December; sessions in the week of Dec 28 |
-| Presentation dates are not known yet | Too little time for v1.0 | Everything a presentation needs is ready by Jan 3; v0.2 is already a demonstrable product; the week of Jan 4 is a buffer |
+| Holiday weeks: members or usability participants unavailable | Slipped v0.2 or missing usability review | Availability agreed in the first week; participants recruited in early December; sessions in the week of Jan 11 |
+| Presentation dates are not known yet | Too little time for v1.0 | Everything a presentation needs is ready by Jan 17; from Jan 10 we can show v0.2, before that v0.1; the week of Jan 18 is a buffer |
 | API cost or rate limits | Sweeps cannot finish | Token cap per run, USD cap per sweep, spend limit on the workspace, resumable sweeps, scripted LLM in tests |
 | The API credit belongs to one member | Official runs depend on one person | A dedicated key with a spend limit, shared with the team for the sweep weeks; the Gemini adapter as a fallback for development |
 | Live demo fails (network, provider) | Poor presentation | Recorded sessions can be replayed without network; a pre-run demo database |
@@ -716,7 +721,7 @@ These are the decisions that shape the project, each with its reason. The full l
 | 5 | "Independent checks" for a user's own task, where no hidden tests exist | Checks the user supplies and no agent sees. Without them the result is labelled "passed agent tests only" | The course separates independent scoring from agent-generated tests, so the tester's own tests cannot be the independent check |
 | 6 | "Additional generated or fault-oriented tests" | The published MBPP+ tests as extra hidden tests, and the tester's own adversarial tests inside the loop | The MBPP+ tests were generated to catch wrong solutions that the original asserts let through. They are public and reproducible |
 | 7 | "Reproducible inputs and expected outcomes" with a model that is not deterministic | Journey tests replay recorded model sessions; three journeys are also shown live | A recording is the only way to get the same failure on every run |
-| 8 | Presentation dates | Expected in early January 2027. Everything a presentation needs is ready by 3 January | The exact dates are not announced, so we plan for the earliest likely one |
+| 8 | Presentation dates | Everything a presentation needs is ready by 17 January 2027. If the presentations come earlier, we show the latest release | The exact dates are not announced. The plan was 3 January; on 2026-12-28 it moved by two weeks |
 | 9 | Where the demonstration runs | On our own laptop with Docker. Recorded sessions and a pre-run database work without internet | A provider or network failure must not stop the demonstration |
 
 ## 17. Glossary

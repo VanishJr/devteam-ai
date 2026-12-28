@@ -156,4 +156,4 @@ records each decision; the reasons for the main ones are in the proposal, sectio
 | 14 | "Additional generated or fault-oriented tests" | The tester's own normal and adversarial tests, plus the published MBPP+ tests as extra hidden tests. Results on the original MBPP tests are also reported separately |
 | 15 | "Held-out" | Held out from our own prompt development: 100 task IDs sampled with a fixed seed from MBPP's official test range, frozen before any prompt exists |
 | 16 | "Issue/attempt tracking" | An issue is one open problem on a task (a change request or a failed run) with a status; attempts are the runs that try to resolve it |
-| 17 | Presentation dates | Expected in early January 2027; the exact dates are not announced. Everything a presentation needs is planned to be ready by 2027-01-03 |
+| 17 | Presentation dates | The exact dates are not announced. Everything a presentation needs is planned to be ready by 2027-01-17. If the presentations come earlier, we show the latest release |

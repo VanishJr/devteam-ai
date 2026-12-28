@@ -448,7 +448,7 @@ held-out.
 
 **Requirements:** R4, R6
 
-## v0.2: integrated workflow (2026-12-27)
+## v0.2: integrated workflow (2027-01-10)
 
 Outlines. Each item gets full acceptance criteria when v0.1 is released. B-22 is specified in
 full below the table.
@@ -570,7 +570,7 @@ the templates (B-23); a human's change request and held-back checks (B-28).
 
 **Requirements:** F2 to F7, F12, E2, E3
 
-## v1.0: tested product and evidence (2027-01-03)
+## v1.0: tested product and evidence (2027-01-17)
 
 Outlines. Each item gets full acceptance criteria when v0.2 is released.
 

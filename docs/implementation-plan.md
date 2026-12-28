@@ -22,7 +22,9 @@ status lives in GitHub issues and in the header line of each backlog item, not h
 
 v0.1 was released on **2026-12-23**, after two earlier dates were missed. On 2026-12-13, B-07 to
 B-09 and the items that depend on them were still open; on 2026-12-22, B-09, B-16 to B-19, B-21 and
-the last criterion of B-01 were still open. The dates of v0.2 and v1.0 have not changed. The three
+the last criterion of B-01 were still open. v0.2 was due on 2026-12-27 and was missed too: B-22 to
+B-33 were still open. On 2026-12-28 both remaining dates moved by two weeks, because v0.1 came out
+late and the holidays followed: v0.2 is due on **2027-01-10** and v1.0 on **2027-01-17**. The three
 areas run in parallel from day one. Parallel work only fits together if the interfaces are fixed
 first: section 4 fixes them, and the first pull request (step 0) puts them into code.
 

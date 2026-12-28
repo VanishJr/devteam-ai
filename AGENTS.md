@@ -20,7 +20,7 @@ University team project: Deep Learning / Generative AI (DSC120C), group GenAI_DS
 **Status:** v0.1 is released (2026-12-23): the run-time core, the data download and split, the
 sandbox, the hidden-test harness, the reference check, the frozen task lists, the scorer, the sweep
 runner, a first sweep report, a first dashboard page and the `single-oneshot` variant. Work toward
-v0.2 (2026-12-27) follows `docs/backlog.md`. Still missing for the evaluation: the four iterative
+v0.2 (2027-01-10) follows `docs/backlog.md`. Still missing for the evaluation: the four iterative
 variants, the other metrics, the evaluation report and the leak audit.
 
 | Read this | For |
