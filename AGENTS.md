@@ -50,7 +50,7 @@ src/devteam/
   demo.py        `devteam demo`: runs eval, score and report as separate processes
   config.py      typed settings (no path to hidden data)
   export.py      export bundle
-  domain/        validated handoffs and events (pure data)
+  domain/        validated handoffs, input types of the loop's calls, events (pure data)
   llm/           gateway: provider adapters, budget ledger, call log, prices
   agents/        planner, coder, tester, single agent, prompts/
   orchestrator/  engine entry point, state machine, variants, resume / replay / retry
