@@ -94,6 +94,33 @@ def test_a_valid_answer_is_the_revision_after_one_code_call() -> None:
     ]
 
 
+def test_a_code_template_that_shows_the_plan_leaves_it_out_for_the_single_oneshot_call() -> None:
+    # The loop's `code` template shows the plan (B-22). `single-oneshot` has none.
+    with_plan = PromptTemplates(
+        version="test-stub",
+        texts={
+            "code": "${task}\nSteps:\n${steps}\nCriteria:\n${criteria}\nEnd",
+            "repair": STUB.texts["repair"],
+        },
+    )
+    calls = ScriptedCalls(answer(NOT_JSON), answer(VALID))
+
+    SingleAgent(with_plan).write_code(TASK, calls)
+
+    code_call, repair_call = calls.requests
+    assert code_call.parts == [
+        RequestPart(origin="task_field", text=TASK.text),
+        RequestPart(origin="template", text="\nSteps:\n"),
+        RequestPart(origin="template", text="\nCriteria:\n"),
+        RequestPart(origin="template", text="\nEnd"),
+    ]
+    assert repair_call.parts == [
+        RequestPart(origin="task_field", text=TASK.text),
+        RequestPart(origin="model_output", text=NOT_JSON),
+        RequestPart(origin="model_output", text="json_invalid"),
+    ]
+
+
 def test_a_malformed_answer_gets_one_repair_call_and_its_code_comes_from_the_last_call() -> None:
     repaired = CodeRevision(code="def add(a, b):\n    return b + a\n")
     calls = ScriptedCalls(answer(NOT_JSON), answer(repaired.model_dump_json()))

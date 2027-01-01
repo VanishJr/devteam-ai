@@ -27,7 +27,7 @@ Requirements (docs/requirements.md): F12, E2, N6.
 
 from pydantic import ValidationError
 
-from devteam.agents.templates import PromptTemplates, output_schema, task_values
+from devteam.agents.templates import PromptTemplates, output_schema, plan_values, task_values
 from devteam.domain.models import CodeRevision, TaskView
 from devteam.llm.client import LLMRequest, LLMResponse, RequestPart
 from devteam.orchestrator.roles import MalformedOutputError, ModelCall
@@ -49,14 +49,15 @@ class SingleAgent:
         Raises `MalformedOutputError` after a refusal, or when the answer still fails
         validation after the repair call.
         """
-        values = task_values(task)
-        response = call_model(self._request("code", values))
+        task_parts = task_values(task)
+        # `single-oneshot` has no plan call, so the plan placeholders stay empty.
+        response = call_model(self._request("code", {**task_parts, **plan_values()}))
         try:
             return _revision(response)
         except ValidationError as error:
             problems = _describe(error)
         repair_values = {
-            **values,
+            **task_parts,
             "output": RequestPart(origin="model_output", text=response.text),
             "problems": RequestPart(origin="model_output", text=problems),
         }

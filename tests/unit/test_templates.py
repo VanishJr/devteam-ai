@@ -4,6 +4,7 @@ The templates here are stubs made of placeholders only, so that no test depends 
 wording of the real ones; `test_prompt_files.py` checks those.
 """
 
+import copy
 import json
 from pathlib import Path
 
@@ -11,16 +12,33 @@ import pytest
 
 from devteam.agents import templates as templates_module
 from devteam.agents.templates import (
+    BASE_KINDS,
+    LOOP_KINDS,
+    PLACEHOLDERS,
     PromptTemplates,
     TemplateError,
     load_templates,
     output_schema,
+    plan_values,
     task_values,
 )
 from devteam.domain.models import CodeRevision, FrozenModel, FunctionSignature, TaskView, TestSuite
 from devteam.llm.client import RequestPart
 
 STUB_TEXTS = {"code": "${task}\n${signature}\n${examples}", "repair": "${task}${output}${problems}"}
+# Stubs of the loop's four kinds; each uses every placeholder its kind may use.
+LOOP_TEXTS = {
+    "plan": "${task}${signature}${examples}",
+    "tests": "${task}${signature}${examples}${steps}${criteria}${code}",
+    "change_request": (
+        "${task}${signature}${examples}${steps}${criteria}${tests}${code}"
+        "${earlier_revisions}${reports}${change_requests}"
+    ),
+    "revise": (
+        "${task}${signature}${examples}${steps}${criteria}${tests}${code}"
+        "${reports}${change_requests}"
+    ),
+}
 TASK = TaskView(
     text="Write a function that adds two numbers.",
     signature=FunctionSignature(name="add", parameters=["a", "b=0"]),
@@ -91,7 +109,7 @@ def test_templates_that_are_not_valid_are_refused(
 def test_each_placeholder_becomes_a_part_with_the_origin_of_its_value() -> None:
     templates = PromptTemplates(version="v1", texts=STUB_TEXTS)
 
-    parts = templates.parts("code", task_values(TASK))
+    parts = templates.parts("code", {**task_values(TASK), **plan_values()})
 
     assert parts == [
         RequestPart(origin="task_field", text=TASK.text),
@@ -106,7 +124,7 @@ def test_a_task_without_signature_or_examples_leaves_their_parts_out() -> None:
     templates = PromptTemplates(version="v1", texts=STUB_TEXTS)
     task = TaskView(text="Write a function.", signature=None)
 
-    parts = templates.parts("code", task_values(task))
+    parts = templates.parts("code", {**task_values(task), **plan_values()})
 
     assert [part.text for part in parts] == ["Write a function.", "\n", "\n"]
 
@@ -127,6 +145,187 @@ def test_values_are_filled_in_one_pass_so_a_placeholder_in_a_value_stays_text() 
         RequestPart(origin="model_output", text="not json"),
         RequestPart(origin="model_output", text="json_invalid"),
     ]
+
+
+# The templates of the loop (backlog B-22): there together or not at all.
+
+
+def test_the_templates_load_with_only_the_kinds_every_variant_needs(prompts_dir: Path) -> None:
+    write_prompts(prompts_dir, **STUB_TEXTS)
+
+    loaded = load_templates()
+
+    assert sorted(path.name for path in prompts_dir.iterdir()) == [
+        "VERSION",
+        "code.txt",
+        "repair.txt",
+    ]
+    assert set(loaded.texts) == {"code", "repair"}
+    assert not loaded.has_loop_kinds
+
+
+def test_the_templates_of_the_loop_are_read_when_all_four_are_there(prompts_dir: Path) -> None:
+    write_prompts(prompts_dir, **STUB_TEXTS, **LOOP_TEXTS)
+
+    loaded = load_templates()
+
+    assert loaded == PromptTemplates(version="test-stub", texts={**STUB_TEXTS, **LOOP_TEXTS})
+    assert loaded.has_loop_kinds
+    assert LOOP_KINDS == ("plan", "tests", "change_request", "revise")
+
+
+@pytest.mark.parametrize("missing", ["plan", "tests", "change_request", "revise"])
+def test_some_templates_of_the_loop_without_the_rest_are_refused(
+    prompts_dir: Path, missing: str
+) -> None:
+    there = {kind: text for kind, text in LOOP_TEXTS.items() if kind != missing}
+    write_prompts(prompts_dir, **STUB_TEXTS, **there)
+
+    with pytest.raises(TemplateError, match=rf"together or not at all: .* \['{missing}'\] are"):
+        load_templates()
+
+
+@pytest.mark.parametrize("kind", ["code", "revise"])
+def test_a_template_file_that_is_not_utf8_text_is_refused(prompts_dir: Path, kind: str) -> None:
+    write_prompts(prompts_dir, **STUB_TEXTS, **LOOP_TEXTS)
+    (prompts_dir / f"{kind}.txt").write_bytes(b"${task} \xff\xfe")
+
+    with pytest.raises(TemplateError, match=f"{kind}.txt .* is not UTF-8 text"):
+        load_templates()
+
+
+def test_a_version_file_that_is_not_utf8_text_is_refused(prompts_dir: Path) -> None:
+    write_prompts(prompts_dir, **STUB_TEXTS)
+    (prompts_dir / "VERSION").write_bytes("v1\n".encode("utf-16"))
+
+    with pytest.raises(TemplateError, match="VERSION in .* is not UTF-8 text"):
+        load_templates()
+
+
+def test_one_template_of_the_loop_alone_is_refused_and_the_missing_ones_are_named() -> None:
+    with pytest.raises(TemplateError) as refused:
+        PromptTemplates(version="v1", texts={**STUB_TEXTS, "tests": LOOP_TEXTS["tests"]})
+
+    assert "['tests'] are there but ['plan', 'change_request', 'revise'] are missing" in str(
+        refused.value
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "text", "problem"),
+    [
+        ("plan", "${task}${code}", r"'plan' uses unknown placeholders \['code'\]"),
+        ("plan", "${task}${steps}", r"'plan' uses unknown placeholders \['steps'\]"),
+        ("tests", "${task}${reports}", r"'tests' uses unknown placeholders \['reports'\]"),
+        ("tests", "${task}${tests}", r"'tests' uses unknown placeholders \['tests'\]"),
+        ("revise", "${task}${earlier_revisions}", r"'revise' uses unknown placeholders"),
+        ("revise", "${task}${output}", r"'revise' uses unknown placeholders \['output'\]"),
+        ("change_request", "${code}", r"'change_request' never uses \$\{task\}"),
+        ("revise", "  ", "'revise' is missing or empty"),
+    ],
+)
+def test_a_template_of_the_loop_that_is_not_valid_is_refused(
+    kind: str, text: str, problem: str
+) -> None:
+    with pytest.raises(TemplateError, match=problem):
+        PromptTemplates(version="v1", texts={**STUB_TEXTS, **LOOP_TEXTS, kind: text})
+
+
+def test_each_kind_may_use_what_its_call_may_see_in_some_variant() -> None:
+    task = ("task", "signature", "examples")
+
+    # The table "What each call can see" (docs/protocol.md, section 3), as placeholders.
+    assert PLACEHOLDERS == {
+        "code": (*task, "steps", "criteria"),
+        "repair": (*task, "output", "problems"),
+        "plan": task,
+        "tests": (*task, "steps", "criteria", "code"),
+        "change_request": (
+            *task,
+            "steps",
+            "criteria",
+            "tests",
+            "code",
+            "earlier_revisions",
+            "reports",
+            "change_requests",
+        ),
+        "revise": (*task, "steps", "criteria", "tests", "code", "reports", "change_requests"),
+    }
+
+
+def test_every_kind_is_either_needed_by_every_variant_or_part_of_the_loop() -> None:
+    assert set(PLACEHOLDERS) == {*BASE_KINDS, *LOOP_KINDS}
+    assert BASE_KINDS == ("code", "repair")
+
+
+def test_a_kind_that_does_not_exist_is_refused() -> None:
+    with pytest.raises(TemplateError, match=r"unknown kinds of prompt template \['dispute'\]"):
+        PromptTemplates(version="v1", texts={**STUB_TEXTS, "dispute": "${task}"})
+
+
+def test_a_text_put_into_the_given_mapping_later_does_not_reach_the_templates() -> None:
+    texts = dict(STUB_TEXTS)
+    templates = PromptTemplates(version="v1", texts=texts)
+
+    texts.update(LOOP_TEXTS)  # never checked
+
+    assert not templates.has_loop_kinds
+    assert set(templates.texts) == {"code", "repair"}
+    assert copy.deepcopy(templates) == templates  # still plain data
+
+
+# Building a request: one value per placeholder of the kind.
+
+
+def test_the_plan_placeholders_hold_json_lists_of_the_model_and_are_empty_without_a_plan() -> None:
+    values = plan_values(steps=["Add a and b.", "Return the sum."], criteria=["add(1, 2) is 3"])
+
+    assert values == {
+        "steps": RequestPart(origin="model_output", text='["Add a and b.", "Return the sum."]'),
+        "criteria": RequestPart(origin="model_output", text='["add(1, 2) is 3"]'),
+    }
+    assert [part.text for part in plan_values().values()] == ["", ""]
+    assert plan_values(criteria=["é ≠ e"])["criteria"].text == '["é ≠ e"]'  # no escaping
+    with pytest.raises(TypeError, match="a list of texts"):
+        plan_values(steps="Add a and b.")  # would become a list of characters
+
+
+def test_the_code_template_shows_the_plan_and_leaves_it_out_when_there_is_none() -> None:
+    templates = PromptTemplates(
+        version="v1", texts={**STUB_TEXTS, "code": "${task}|${steps}|${criteria}"}
+    )
+    task = TaskView(text="Write a function.", signature=None)
+    with_plan = plan_values(steps=["Add."], criteria=["Sums."])
+
+    assert [part.text for part in templates.parts("code", {**task_values(task), **with_plan})] == [
+        "Write a function.",
+        "|",
+        '["Add."]',
+        "|",
+        '["Sums."]',
+    ]
+    assert [
+        part.text for part in templates.parts("code", {**task_values(task), **plan_values()})
+    ] == ["Write a function.", "|", "|"]
+
+
+def test_a_request_needs_one_value_for_every_placeholder_of_its_kind_and_no_other() -> None:
+    templates = PromptTemplates(version="v1", texts={**STUB_TEXTS, **LOOP_TEXTS})
+    extra = {"code": RequestPart(origin="model_output", text="def add(a, b): ...")}
+
+    # The stub of `code` does not use the plan placeholders; a value is needed all the same.
+    with pytest.raises(ValueError, match="needs a value for each of .*'steps', 'criteria'"):
+        templates.parts("code", task_values(TASK))
+    with pytest.raises(ValueError, match="and no other, but got"):
+        templates.parts("plan", {**task_values(TASK), **extra})
+
+
+def test_a_request_of_a_kind_without_a_template_is_refused() -> None:
+    templates = PromptTemplates(version="v1", texts=STUB_TEXTS)
+
+    with pytest.raises(TemplateError, match="there is no prompt template 'plan'"):
+        templates.parts("plan", task_values(TASK))
 
 
 # The output schema: the model sees it, so it carries no prose of ours.

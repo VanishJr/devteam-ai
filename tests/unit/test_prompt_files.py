@@ -7,6 +7,8 @@ the real folder `src/devteam/agents/prompts/` and call no model.
 import re
 from itertools import pairwise
 
+import pytest
+
 from devteam.agents.templates import PLACEHOLDERS, PROMPTS_DIR, load_templates, task_values
 from devteam.domain.models import TaskView
 from devteam.llm.client import RequestPart
@@ -36,6 +38,22 @@ def test_code_and_repair_use_every_placeholder_of_their_kind() -> None:
     for kind, placeholders in USED.items():
         used = set(re.findall(r"\$\{(\w+)\}", templates.texts[kind]))
         assert placeholders <= used, kind
+
+
+def test_with_the_loop_every_template_uses_every_placeholder_of_its_kind() -> None:
+    """A template that leaves a placeholder out hides that value in every variant.
+
+    Nothing else would notice: a `code.txt` without `${steps}` makes the coder of `team`
+    work without the plan, so `team` would differ from `team-noplanner` only in its tests.
+    Without the loop's templates `code.txt` may leave the plan out: `single-oneshot` has none.
+    """
+    templates = load_templates()
+    if not templates.has_loop_kinds:
+        pytest.skip("the templates of the loop are not written yet (backlog B-23)")
+
+    for kind, text in templates.texts.items():
+        used = set(re.findall(r"\$\{(\w+)\}", text))
+        assert used == set(PLACEHOLDERS[kind]), kind
 
 
 def test_the_templates_read_well_when_every_value_that_may_be_empty_is_empty() -> None:

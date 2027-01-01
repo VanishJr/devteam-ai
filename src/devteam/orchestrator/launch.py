@@ -7,8 +7,8 @@
 - `run_command(task_id, variant)`: the body of `devteam run`. The CLI calls only this
   function, so the import contracts check everything the command loads.
 
-If a prompt template is missing or not valid, `build_engine` raises `TemplateError` before
-it creates anything, so neither command can start a run.
+If the prompt templates do not load (`load_templates`), `build_engine` raises
+`TemplateError` before it creates anything, so neither command can start a run.
 
 `devteam run` makes one benchmark run outside a sweep (`Engine.run_public_task`). An
 unknown or loop variant, a task that is not a dev task, a task without a readable public
@@ -59,8 +59,9 @@ def database_path(settings: Settings) -> Path:
 def build_engine(settings: Settings) -> Engine:
     """Build the engine from the settings.
 
-    Raises `TemplateError` if the prompt templates are missing and `SettingsError` if the
-    provider or its key is not usable. Both happen before the database folder is created.
+    Raises `TemplateError` if the prompt templates do not load (`load_templates`) and
+    `SettingsError` if the provider or its key is not usable. Both happen before the
+    database folder is created.
     """
     templates = load_templates()
     adapter = AnthropicAdapter.from_settings(settings)
